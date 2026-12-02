@@ -9,7 +9,7 @@
 {
 	"title": "Schaken 2.0",
 	"code": "SCHAK",
-	"version": "1.2.0",
+	"version": "1.3.0",
 	"description": "Schaken, maar dan als oorlog op het bord. Zet tanks, turrets en saboteurs slim in en vernietig het vijandelijke konvooi.",
 	"categories": [
 		"Puzzel",
@@ -18,7 +18,7 @@
 	],
 	"age": "ALL",
 	"author": "Bert",
-	"changelog": "Helemaal in pixelstijl: pixeltekeningen voor alle eenheden, pixelbord, pixelfonts en effecten van blokjes."
+	"changelog": "Tanks rijden eerst een vak naar voren als ze schieten. De mammoet heeft luchtafweer (hij en alles naast hem is bomvrij) en schiet een konvooi naast zich kapot."
 }
 </script>
 <style>[hidden]:not([hidden=until-found i]){display:none!important}</style>
@@ -283,6 +283,13 @@ function startBoard(){
   for(var c=0;c<8;c++){ b[c]='b'+back[c]; b[8+c]='bp'; b[48+c]='wp'; b[56+c]='w'+back[c]; }
   return b;
 }
+// Luchtafweer: een mammoet en alles wat naast hem staat (zelfde kleur) kan niet gebombardeerd worden.
+function shielded(b,i){
+  var col=b[i][0], r=i>>3, c=i&7;
+  for(var rr=r-1;rr<=r+1;rr++) for(var cc=c-1;cc<=c+1;cc++){ if(inb(rr,cc)&&b[rr*8+cc]===col+'q') return true; }
+  return false;
+}
+function bombable(b,h,me){ var p=b[h]; return !!p&&p[0]!==me&&p[1]!=='k'&&!shielded(b,h); }
 function gen(b,col){
   var out=[], opp=other(col), i, k, d, e, r, c, rr, cc, q, p, t, dr, dc;
   for(i=0;i<64;i++){
@@ -303,7 +310,7 @@ function gen(b,col){
         for(d=1;d<=2;d++){
           rr=r+dr*d; cc=c+dc*d; if(!inb(rr,cc)) break;
           q=b[rr*8+cc];
-          if(q){ if(q[0]===opp) out.push({f:i,t:rr*8+cc,k:'shoot'}); break; }
+          if(q){ if(q[0]===opp) out.push({f:i,t:rr*8+cc,k:'shoot',s:d===2?(r+dr)*8+c+dc:-1}); break; }
         }
       }
     } else if(t==='r'){
@@ -320,7 +327,7 @@ function gen(b,col){
           rr=r+dr*d; cc=c+dc*d; if(!inb(rr,cc)) break;
           q=b[rr*8+cc];
           if(!q){ out.push({f:i,t:rr*8+cc,k:'move'}); continue; }
-          if(q[0]===opp&&(q[1]==='r'||q[1]==='p'||q[1]==='q')) out.push({f:i,t:rr*8+cc,k:'shoot'});
+          if(q[0]===opp&&(q[1]==='r'||q[1]==='p'||q[1]==='q'||(q[1]==='k'&&d===1))) out.push({f:i,t:rr*8+cc,k:'shoot'});
           break;
         }
       }
@@ -362,26 +369,26 @@ function gen(b,col){
 function bombLand(b,m){
   var me=b[m.f][0];
   for(var i=m.hits.length-1;i>=0;i--){
-    var p=b[m.hits[i]];
-    if(!p||(p[0]!==me&&p[1]!=='k')) return m.hits[i];
+    var h=m.hits[i];
+    if(!b[h]||bombable(b,h,me)) return h;
   }
   return -1;
 }
 function victims(b,m){
   var me=b[m.f][0];
   if(m.k==='shoot'||m.k==='kill') return [m.t];
-  if(m.k==='bomb') return m.hits.filter(function(h){ return b[h]&&b[h][0]!==me&&b[h][1]!=='k'; });
+  if(m.k==='bomb') return m.hits.filter(function(h){ return bombable(b,h,me); });
   return [];
 }
 function apply(b,m){
-  var nb=b.slice(), me=nb[m.f][0], i;
+  var nb=b.slice(), i;
   if(m.k==='move'||m.k==='kill'){ nb[m.t]=nb[m.f]; nb[m.f]=null; }
-  else if(m.k==='shoot'){ nb[m.t]=null; }
+  else if(m.k==='shoot'){ nb[m.t]=null; if(m.s>=0){ nb[m.s]=nb[m.f]; nb[m.f]=null; } }
   else if(m.k==='sab'){ nb[m.t]=nb[m.t][0]+'r!'; }
   else if(m.k==='rep'){ nb[m.t]=nb[m.t][0]+'r'; }
   else if(m.k==='bomb'){
-    for(i=0;i<m.hits.length;i++){ var h=m.hits[i]; if(nb[h]&&nb[h][0]!==me&&nb[h][1]!=='k') nb[h]=null; }
-    var L=bombLand(b,m);
+    var vs=victims(b,m), L=bombLand(b,m);
+    for(i=0;i<vs.length;i++) nb[vs[i]]=null;
     if(L>=0){ nb[L]=nb[m.f]; nb[m.f]=null; }
   }
   return nb;
@@ -444,11 +451,11 @@ var DET={k:'het',q:'de',r:'de',b:'de',n:'de',p:'de'};
 var ADJ={w:'witte',b:'zwarte'};
 var INFO={
   k:'Rijdt 1 vak. Repareert een gesaboteerde turret die naast hem staat. Raak je hem kwijt, dan verlies je.',
-  q:'Mammoettank. Rijdt tot 3 vakken. Sloopt turrets en schiet tanks en mammoeten tot 3 vakken ver.',
+  q:'Mammoettank. Rijdt tot 3 vakken. Sloopt turrets en schiet tanks en mammoeten tot 3 vakken ver, en een konvooi dat direct naast hem staat. Heeft luchtafweer: hij en alles naast hem is bomvrij.',
   r:'Staat vast. Schiet op alles wat binnen 2 vakken komt. Gesaboteerd is hij uitgeschakeld.',
-  n:'Vliegt in rechte en schuine lijnen over alles heen, tot 4 vakken. Bombardeert 3 vakken op een rij en landt aan het eind van die rij. Een konvooi is bomvrij.',
+  n:'Vliegt in rechte en schuine lijnen over alles heen, tot 4 vakken. Bombardeert 3 vakken op een rij en landt aan het eind van die rij. Een konvooi is bomvrij, en een mammoet en alles naast hem ook.',
   b:'Glijdt schuin. Saboteert turrets tot 2 vakken ver en schakelt tanks uit door erop te springen.',
-  p:'Tank. Zet 1 stap in elke richting of schiet tot 2 vakken ver.'
+  p:'Tank. Zet 1 stap in elke richting of schiet tot 2 vakken ver. Bij een schot op 2 vakken rijdt hij eerst een vak naar zijn doel.'
 };
 var SPR={
   p:[ // tank
@@ -772,7 +779,10 @@ async function playAct(m){
   else if(t==='r'){ await Promise.all([0,100,200].map(function(d){ setTimeout(function(){ muzzle(a); },d); return bullet(a,b,d); })); }
   else if(t==='q'){ muzzle(a); await rocket(a,b); explosion(b,1.1); shake(); await sleep(200); }
   else if(t==='n'){
-    await Promise.all(m.hits.map(function(h,ix){ return sleep(ix*170).then(function(){ explosion(geo(h),1); }); }));
+    var me=S.board[m.f][0];
+    await Promise.all(m.hits.map(function(h,ix){ return sleep(ix*170).then(function(){
+      var p=S.board[h]; if(p&&p[0]!==me&&p[1]!=='k'&&shielded(S.board,h)){ zap(geo(h)); hit(geo(h),'AFWEER!'); } else explosion(geo(h),1);
+    }); }));
     shake(); await sleep(300);
   }
   else if(t==='b'&&m.k==='kill'){ await slash(b); }
@@ -789,11 +799,11 @@ function actText(m,mover,vt){
   if(m.k==='move') return null;
   if(m.k==='shoot'){
     var v=vt[0];
-    if(a==='p') body='schiet '+who(v)+' neer';
+    if(a==='p') body=(m.s>=0?'rijdt naar voren en schiet ':'schiet ')+who(v)+' neer';
     else if(a==='r') body='schiet '+who(v)+' aan flarden';
     else body=v[1]==='r'?'sloopt '+who(v):'schiet '+who(v)+' aan flarden met het kanon';
   } else if(m.k==='kill') body='schakelt '+who(vt[0])+' uit';
-  else if(m.k==='bomb'){ body='bombardeert '+vt.map(who).join(' en '); arrow='>'; }
+  else if(m.k==='bomb'){ body=vt.length?'bombardeert '+vt.map(who).join(' en '):'bombardeert, maar de luchtafweer houdt alles heel'; arrow='>'; }
   else if(m.k==='sab'){ body='saboteert '+who(S.board[m.t])+'. Die is nu uitgeschakeld'; arrow='>'; }
   else { body='repareert '+who(S.board[m.t]); arrow='+'; }
   return A+' '+body+'. <span class="mv">'+sqName(m.f)+arrow+sqName(m.t)+'</span>';
@@ -802,18 +812,25 @@ function actText(m,mover,vt){
 async function doMove(m){
   var gid=S.gid, mover=S.board[m.f], vs=victims(S.board,m), vt=vs.map(function(i){ return S.board[i]; });
   var land=m.k==='bomb'?bombLand(S.board,m):-1;
+  var orig=S.board;
   S.busy=true; S.sel=null; S.moves=[]; render();
+  if(m.s>=0){ // tank rijdt eerst een vak naar zijn doel
+    var mid=orig.slice(); mid[m.s]=mid[m.f]; mid[m.f]=null;
+    S.board=mid; S.pop=m.s; S.last={f:m.f,t:m.s}; render();
+    await sleep(reduce?0:260);
+    if(gid!==S.gid) return;
+  }
   if(m.k!=='move'){
-    await playAct(m);
+    await playAct(m.s>=0?Object.assign({},m,{f:m.s}):m);
     if(gid!==S.gid) return;
     vs.forEach(function(i){ var pc=sqs[i].querySelector('.piece'); if(pc) pc.classList.add('dying'); });
     if(vs.length) await sleep(reduce?0:240);
     if(gid!==S.gid) return;
   }
-  S.board=apply(S.board,m);
+  S.board=apply(orig,m);
   vt.forEach(function(p){ (mover[0]==='w'?S.capW:S.capB).push(p[1]); });
   var txt=actText(m,mover,vt); if(txt) pushLog(txt);
-  S.last={f:m.f,t:land>=0?land:m.t};
+  S.last={f:m.f,t:land>=0?land:(m.s>=0?m.s:m.t)};
   S.pop=(m.k==='move'||m.k==='kill')?m.t:(land>=0?land:-1);
   S.turn=other(S.turn);
   S.legalAll=gen(S.board,S.turn);

@@ -7,7 +7,7 @@
         "Strategie"
     ],
     "published": "2026-11-15",
-    "version": "1.2.0",
+    "version": "1.3.0",
     "description": "Schaken, maar dan als oorlog op het bord. Zet tanks, turrets en saboteurs slim in en vernietig het vijandelijke konvooi.",
     "author": "JOZ",
     "age": "ALL",
@@ -20,6 +20,11 @@
         "art": "CC-BY-SA-4.0"
     },
     "changelog": [
+        {
+            "version": "1.3.0",
+            "date": "2026-12-02",
+            "notes": "Tanks rijden eerst een vak naar voren als ze schieten. De mammoet heeft luchtafweer (hij en alles naast hem is bomvrij) en schiet een konvooi naast zich kapot."
+        },
         {
             "version": "1.2.0",
             "date": "2026-11-22",
