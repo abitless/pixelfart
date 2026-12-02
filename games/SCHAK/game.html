@@ -9,7 +9,7 @@
 {
 	"title": "Schaken 2.0",
 	"code": "SCHAK",
-	"version": "1.3.0",
+	"version": "1.4.0",
 	"description": "Schaken, maar dan als oorlog op het bord. Zet tanks, turrets en saboteurs slim in en vernietig het vijandelijke konvooi.",
 	"categories": [
 		"Puzzel",
@@ -18,15 +18,16 @@
 	],
 	"age": "ALL",
 	"author": "Bert",
-	"changelog": "Tanks rijden eerst een vak naar voren als ze schieten. De mammoet heeft luchtafweer (hij en alles naast hem is bomvrij) en schiet een konvooi naast zich kapot."
+	"changelog": "Groter bord dat het hele scherm vult, een startmenu, uitleg per eenheid in een popup en remise als dezelfde stelling drie keer voorkomt."
 }
 </script>
 <style>[hidden]:not([hidden=until-found i]){display:none!important}</style>
 </head>
 <body>
 <style>
-/* Pixelstijl: een oorlogstafel van pixels. Bord links, panelen rechts; op telefoon onder elkaar.
-   Harde randen, geen ronde hoeken, geen verlopen of gloed. Fonts: Press Start 2P (koppen), Pixelify Sans, VT323. */
+/* Pixelstijl: een oorlogstafel van pixels. Schermvullend zonder scrollen: bord zo groot mogelijk, smalle kolom ernaast
+   (of eronder op een staand scherm). Harde randen, geen ronde hoeken, geen verlopen of gloed.
+   Fonts: Press Start 2P (koppen), Pixelify Sans, VT323. */
 :root{
   --bg:#000; --panel:#11140c; --fg:#f2f2f2; --muted:#bdbdbd; --dim:#8a8a8a; --line:#3e4a2a;
   --sq-l:#9aa86a; --sq-d:#5c6b3c; --last-l:#c9c070; --last-d:#8f8a3e;
@@ -38,32 +39,52 @@
   color-scheme:dark;
 }
 *{box-sizing:border-box}
-body{
-  margin:0; background:var(--bg); color:var(--fg);
-  font:16px/1.5 var(--txt); -webkit-font-smoothing:none;
-  padding-block:20px 32px;
-  padding-left:max(16px, env(safe-area-inset-left, 0px));
-  padding-right:max(16px, env(safe-area-inset-right, 0px));
+html, body{height:100%}
+body{margin:0; background:var(--bg); color:var(--fg); font:16px/1.5 var(--txt); -webkit-font-smoothing:none; overflow:hidden}
+
+/* ---- speelscherm ---- */
+.game{
+  --pad:12px; --gap:20px; --side:250px; --sh:16px; /* --sh: ruimte voor rand en schaduw van het bord */
+  height:100vh; height:100dvh; display:grid; grid-template-columns:auto var(--side); gap:var(--gap);
+  justify-content:center; align-items:start;
+  padding:var(--pad) max(var(--pad), env(safe-area-inset-right, 0px)) var(--pad) max(var(--pad), env(safe-area-inset-left, 0px));
+  --bs:min(100vh - 2*var(--pad) - var(--sh), 100vw - var(--side) - var(--gap) - 2*var(--pad) - var(--sh));
+  --bs:min(100dvh - 2*var(--pad) - var(--sh), 100vw - var(--side) - var(--gap) - 2*var(--pad) - var(--sh));
 }
-.wrap{max-width:1060px; margin:0 auto}
-h1{font:400 24px/1.2 var(--pix); margin:0; color:var(--fg)}
-h1 span{color:var(--accent)}
-.tag{margin:10px 0 0; color:var(--muted); max-width:52ch}
+.stage{width:calc(var(--bs) + var(--sh))}
+.side{min-width:0; height:calc(100vh - 2*var(--pad)); height:calc(100dvh - 2*var(--pad)); container-type:size}
+.col{display:flex; flex-direction:column; gap:14px; height:100%; padding:4px}
+@media (max-aspect-ratio: 5/4){ /* staand: bord boven, de kolom eronder in de ruimte die over is */
+  .game{grid-template-columns:auto; grid-template-rows:auto minmax(0,1fr); gap:10px; align-items:stretch;
+    --bs:min(100vw - 2*var(--pad) - var(--sh), 100dvh - 2*var(--pad) - var(--sh) - 200px)}
+  .stage{margin:0 auto}
+  .side{height:auto; width:calc(var(--bs) + var(--sh)); margin:0 auto}
+  .col{gap:10px}
+  .tray{display:flex; align-items:center; gap:8px}
+  .tray b{margin:0; width:96px; flex:none}
+  .tray + .tray{margin-top:4px}
+  .ti{width:20px; height:20px}
+}
+/* weinig hoogte over: uitleg alleen als plaatjes, en het gevechtslog verdwijnt als het echt niet past */
+@container (max-height: 560px){
+  .uitleg-list{display:flex; flex-wrap:wrap; gap:6px}
+  .uitleg-list .ui{width:auto}
+  .ui .nm{display:none}
+  .panel{padding:10px}
+  .tray span{min-height:20px}
+}
+@container (max-height: 420px){ .col .logbox{display:none} }
 
-.layout{display:grid; gap:24px; margin-top:20px; grid-template-columns:minmax(0,1fr)}
-@media (min-width:880px){ .layout{grid-template-columns:minmax(0,1fr) 340px; align-items:start} }
-.stage{min-width:0; width:100%; max-width:640px; margin:0 auto}
-.side{display:grid; gap:16px; min-width:0}
-
-.statusbar{display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:14px; min-height:36px}
-.chip{display:inline-flex; align-items:center; gap:10px; padding:8px 12px; background:var(--panel); box-shadow:0 0 0 4px var(--line); margin:4px; font:400 8px/1.4 var(--pix)}
-.dot{width:12px; height:12px; box-shadow:0 0 0 2px var(--pw-line)}
+.top{display:flex; align-items:center; gap:10px; flex-wrap:wrap}
+.chip{display:inline-flex; align-items:center; gap:10px; padding:8px 10px; background:var(--panel); box-shadow:0 0 0 4px var(--line); margin:4px; font:400 8px/1.4 var(--pix)}
+.dot{width:12px; height:12px; flex:none; box-shadow:0 0 0 2px var(--pw-line)}
 .dot.w{background:var(--pw)}
 .dot.b{background:var(--pb); box-shadow:0 0 0 2px var(--pb-line)}
-.alert{color:var(--danger); font:400 8px/1.4 var(--pix); animation:blink .5s steps(1) infinite}
+.mode{color:var(--dim); font:400 8px/1.4 var(--pix); margin:0 4px}
+.alert{color:var(--danger); font:400 8px/1.4 var(--pix); margin:0 4px; animation:blink .5s steps(1) infinite}
 @keyframes blink{50%{opacity:.25}}
 
-.boardbox{position:relative; margin:4px}
+.boardbox{position:relative; margin:4px; width:var(--bs)}
 .board{
   position:relative; display:grid; grid-template-columns:repeat(8,1fr); grid-auto-rows:1fr;
   aspect-ratio:1/1; width:100%; container-type:inline-size;
@@ -120,98 +141,119 @@ h1 span{color:var(--accent)}
 .ocard{background:var(--panel); color:var(--fg); box-shadow:0 0 0 4px var(--yellow), 8px 8px 0 4px #5a4a1a; padding:20px; text-align:center; max-width:300px}
 .ocard h3{font:400 16px/1.3 var(--pix); margin:0 0 12px; color:var(--yellow)}
 .ocard p{margin:0 0 16px}
+.ocard .btn + .btn{margin-top:12px}
 
-.trays{display:grid; gap:6px; margin-top:20px}
-.tray{display:flex; align-items:center; gap:6px; flex-wrap:wrap; min-height:32px; color:var(--dim); font:400 20px/1 var(--mono)}
-.tray b{color:var(--muted); font:400 8px/1.4 var(--pix); min-width:150px}
-.ti{width:32px; height:32px}
+/* ---- kolom: vernietigd, uitleg, log ---- */
+.panel{background:var(--panel); box-shadow:0 0 0 4px var(--line); margin:4px; padding:12px}
+h2{margin:0 0 10px; font:400 8px/1.4 var(--pix); color:var(--yellow)}
+.tray + .tray{margin-top:8px}
+.tray b{display:block; color:var(--muted); font:400 8px/1.4 var(--pix); margin-bottom:4px}
+.tray span{display:flex; flex-wrap:wrap; gap:2px; min-height:24px; align-items:center; color:var(--dim); font:400 18px/1 var(--mono)}
+.ti{width:24px; height:24px}
 
-.panel{background:var(--panel); box-shadow:0 0 0 4px var(--line); margin:4px; padding:16px}
-h2{margin:0 0 14px; font:400 8px/1.4 var(--pix); color:var(--yellow)}
-.seg{display:grid; grid-template-columns:repeat(var(--n,2),1fr); gap:8px}
-.seg button{appearance:none; border:0; margin:0; background:#000; color:var(--fg); box-shadow:0 0 0 3px var(--line); font:400 8px/1.4 var(--pix); padding:10px 4px; cursor:pointer}
-.seg button:hover{box-shadow:0 0 0 3px var(--muted)}
-.seg button[aria-pressed="true"]{background:var(--fg); color:#000; box-shadow:0 0 0 3px var(--fg)}
-.lvl{margin-top:16px}
-.lvl > span{display:block; margin-bottom:8px; font:400 8px/1.4 var(--pix); color:var(--muted)}
-.btn{appearance:none; border:0; cursor:pointer; background:var(--accent); color:#000; font:400 10px/1.2 var(--pix); padding:14px 16px; width:100%; margin-top:18px; box-shadow:4px 4px 0 0 #7a3c12}
-.btn:active{transform:translate(4px,4px); box-shadow:none}
-.ocard .btn{margin-top:0}
-.btn:focus-visible, .seg button:focus-visible{outline:4px solid var(--yellow); outline-offset:3px}
+.ui{appearance:none; border:0; margin:0; padding:4px; width:100%; display:flex; align-items:center; gap:10px; background:transparent; color:var(--fg); cursor:help; text-align:left}
+.ui:hover, .ui[aria-expanded="true"]{background:#000; box-shadow:0 0 0 2px var(--yellow)}
+.ui:focus-visible{outline:3px solid var(--yellow)}
+.ui .lg{width:28px; height:28px; flex:none}
+.ui .nm{font:400 8px/1.4 var(--pix)}
+.tip{position:fixed; z-index:30; width:250px; max-width:calc(100vw - 16px); background:var(--panel); box-shadow:0 0 0 4px var(--yellow), 6px 6px 0 4px #5a4a1a; padding:12px; pointer-events:none}
+.tip b{display:block; font:400 8px/1.4 var(--pix); color:var(--yellow); margin-bottom:6px}
+.tip p{margin:0; color:var(--fg); line-height:1.35}
 
-.arm{display:grid; grid-template-columns:40px 1fr; align-items:start; gap:12px; padding:10px 0; border-top:2px solid var(--line)}
-.arm:first-of-type{border-top:0}
-.lg{width:32px; height:32px}
-.arm .nm{font:400 8px/1.6 var(--pix); color:var(--fg)}
-.arm .wp{color:var(--muted); line-height:1.4}
-.note{margin:12px 0 0; color:var(--dim)}
-
-.log{list-style:none; margin:0; padding:0; max-height:240px; overflow:auto; font:400 20px/1.1 var(--mono); scrollbar-color:var(--line) #000}
-.log li{padding:6px 0; border-top:2px solid var(--line); color:var(--muted)}
+.logbox{flex:1; min-height:0; display:flex; flex-direction:column}
+.log{list-style:none; margin:0; padding:0; overflow:auto; min-height:0; flex:1; font:400 18px/1.1 var(--mono); scrollbar-color:var(--line) #000}
+.log li{padding:5px 0; border-top:2px solid var(--line); color:var(--muted)}
 .log li:first-child{border-top:0; color:var(--fg)}
 .log li .mv{color:var(--dim); white-space:nowrap}
 .log li.check{color:var(--danger)}
 .log .empty{color:var(--dim); border:0}
+
+/* ---- knoppen ---- */
+.seg{display:grid; grid-template-columns:repeat(var(--n,2),1fr); gap:8px}
+.seg button{appearance:none; border:0; margin:0; background:#000; color:var(--fg); box-shadow:0 0 0 3px var(--line); font:400 8px/1.4 var(--pix); padding:10px 4px; cursor:pointer}
+.seg button:hover{box-shadow:0 0 0 3px var(--muted)}
+.seg button[aria-pressed="true"]{background:var(--fg); color:#000; box-shadow:0 0 0 3px var(--fg)}
+.btn{appearance:none; border:0; cursor:pointer; background:var(--accent); color:#000; font:400 10px/1.2 var(--pix); padding:14px 16px; width:100%; margin-top:18px; box-shadow:4px 4px 0 0 #7a3c12}
+.btn:active{transform:translate(4px,4px); box-shadow:none}
+.btn.alt{background:#000; color:var(--fg); box-shadow:0 0 0 3px var(--line)}
+.btn.alt:active{transform:none}
+.btn.small{margin:0; padding:10px; font-size:8px}
+.ocard .btn{margin-top:0}
+.btn:focus-visible, .seg button:focus-visible{outline:4px solid var(--yellow); outline-offset:3px}
+
+/* ---- startmenu ---- */
+.menu{position:fixed; inset:0; z-index:20; display:grid; place-items:center; background:#000e; padding:16px; overflow:auto}
+.mcard{width:min(420px, 100%); background:var(--panel); box-shadow:0 0 0 4px var(--line), 8px 8px 0 4px #1c2212; padding:24px}
+.mcard h1{font:400 24px/1.2 var(--pix); margin:0; color:var(--fg)}
+.mcard h1 span{color:var(--accent)}
+.mcard .tag{margin:10px 0 20px; color:var(--muted)}
+.lvl{margin-top:16px}
+.lvl > span{display:block; margin-bottom:8px; font:400 8px/1.4 var(--pix); color:var(--muted)}
+.note{margin:16px 0 0; color:var(--dim); line-height:1.35}
 </style>
 
-<div class="wrap">
-  <header>
+<div class="game">
+  <section class="stage" aria-label="Slagveld">
+    <div class="boardbox">
+      <div class="board" id="board" role="group" aria-label="Slagveld, 8 bij 8"></div>
+      <div class="fx" id="fx" aria-hidden="true"></div>
+      <div class="over" id="over" hidden>
+        <div class="ocard">
+          <h3 id="oTitle">Gewonnen</h3>
+          <p id="oText"></p>
+          <button type="button" class="btn" id="againBtn">Nog een potje</button>
+          <button type="button" class="btn alt" id="overMenuBtn">Menu</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <aside class="side"><div class="col">
+    <div class="top">
+      <span class="chip" id="turnChip"><span class="dot w" id="turnDot"></span><span id="turnText">Wit is aan zet</span></span>
+      <button type="button" class="btn alt small" id="menuBtn" style="width:auto">Menu</button>
+    </div>
+    <div class="mode" id="modeText"></div>
+    <div class="alert" id="alertText" hidden>Konvooi onder vuur!</div>
+
+    <div class="panel">
+      <div class="tray"><b>Wit vernietigde</b><span id="trayW"></span></div>
+      <div class="tray"><b>Zwart vernietigde</b><span id="trayB"></span></div>
+    </div>
+
+    <div class="panel">
+      <h2>Uitleg</h2>
+      <div class="uitleg-list" id="legend"></div>
+    </div>
+
+    <div class="panel logbox">
+      <h2>Gevechtslog</h2>
+      <ul class="log" id="log" aria-live="polite"></ul>
+    </div>
+  </div></aside>
+</div>
+
+<div class="tip" id="tip" hidden role="tooltip"><b id="tipName"></b><p id="tipText"></p></div>
+
+<div class="menu" id="menu">
+  <div class="mcard">
     <h1>SCHAKEN <span>2.0</span></h1>
     <p class="tag">Een oorlog op het schaakbord. Vernietig het vijandelijke konvooi om te winnen.</p>
-  </header>
-
-  <div class="layout">
-    <section class="stage" aria-label="Slagveld">
-      <div class="statusbar">
-        <span class="chip" id="turnChip"><span class="dot w" id="turnDot"></span><span id="turnText">Wit is aan zet</span></span>
-        <span class="alert" id="alertText" hidden>Konvooi onder vuur!</span>
+    <div class="seg" role="group" aria-label="Spelmodus">
+      <button type="button" id="mCpu" aria-pressed="true">Tegen computer</button>
+      <button type="button" id="mTwo" aria-pressed="false">Twee spelers</button>
+    </div>
+    <div class="lvl" id="lvlRow">
+      <span id="lvlLabel">Niveau</span>
+      <div class="seg" id="level" role="group" aria-labelledby="lvlLabel" style="--n:3">
+        <button type="button" data-v="1" aria-pressed="true">Makkelijk</button>
+        <button type="button" data-v="2" aria-pressed="false">Gemiddeld</button>
+        <button type="button" data-v="3" aria-pressed="false">Moeilijk</button>
       </div>
-      <div class="boardbox">
-        <div class="board" id="board" role="group" aria-label="Slagveld, 8 bij 8"></div>
-        <div class="fx" id="fx" aria-hidden="true"></div>
-        <div class="over" id="over" hidden>
-          <div class="ocard">
-            <h3 id="oTitle">Gewonnen</h3>
-            <p id="oText"></p>
-            <button type="button" class="btn" id="againBtn">Nog een potje</button>
-          </div>
-        </div>
-      </div>
-      <div class="trays">
-        <div class="tray"><b>Wit vernietigde</b><span id="trayW"></span></div>
-        <div class="tray"><b>Zwart vernietigde</b><span id="trayB"></span></div>
-      </div>
-    </section>
-
-    <aside class="side">
-      <div class="panel">
-        <h2>Spel</h2>
-        <div class="seg" role="group" aria-label="Spelmodus">
-          <button type="button" id="mCpu" aria-pressed="true">Tegen computer</button>
-          <button type="button" id="mTwo" aria-pressed="false">Twee spelers</button>
-        </div>
-        <div class="lvl" id="lvlRow">
-          <span id="lvlLabel">Niveau</span>
-          <div class="seg" id="level" role="group" aria-labelledby="lvlLabel" style="--n:3">
-            <button type="button" data-v="1" aria-pressed="true">Makkelijk</button>
-            <button type="button" data-v="2" aria-pressed="false">Gemiddeld</button>
-            <button type="button" data-v="3" aria-pressed="false">Moeilijk</button>
-          </div>
-        </div>
-        <button type="button" class="btn" id="newBtn">Nieuw spel</button>
-      </div>
-
-      <div class="panel">
-        <h2>Eenheden</h2>
-        <div id="legend"></div>
-        <p class="note">Je speelt wit en begint. Per beurt doe je een actie met een eenheid. Tik een eenheid aan, dan zie je de mogelijkheden: blokje is lopen of vliegen, kader is een aanval of actie. Verlies je je konvooi, dan verlies je het spel.</p>
-      </div>
-
-      <div class="panel">
-        <h2>Gevechtslog</h2>
-        <ul class="log" id="log" aria-live="polite"></ul>
-      </div>
-    </aside>
+    </div>
+    <button type="button" class="btn" id="newBtn">Nieuw spel</button>
+    <button type="button" class="btn alt" id="resumeBtn" hidden>Verder spelen</button>
+    <p class="note">Wit begint. Per beurt doe je één actie met een eenheid: tik hem aan en je ziet wat hij kan (blokje is lopen of vliegen, kader is een aanval of actie). Wat elke eenheid doet, staat naast het bord onder Uitleg. Komt dezelfde stelling drie keer voor, dan is het remise.</p>
   </div>
 </div>
 
@@ -435,11 +477,16 @@ function nega(b,col,d,a,bt,ply){
   }
   return a;
 }
-function pickMove(b,col,level){
+// rep: hoe vaak elke stelling al voorkwam. Een derde keer is remise; de computer vermijdt herhaling,
+// behalve als hij duidelijk achter staat.
+var CONTEMPT=150;
+function posKey(b,col){ return b.join(',')+col; }
+function pickMove(b,col,level,rep){
   var ms=gen(b,col); if(!ms.length) return null;
   var opp=other(col), noise=level===1?90:(level===2?18:6), best=null, bs=-Infinity;
   for(var i=0;i<ms.length;i++){
-    var s=-nega(apply(b,ms[i]),opp,level-1,-1e9,1e9,1)+Math.random()*noise;
+    var nb=apply(b,ms[i]), n=rep&&rep[posKey(nb,opp)]||0;
+    var s=(n>=2?-CONTEMPT:-nega(nb,opp,level-1,-1e9,1e9,1)-(n?CONTEMPT/2:0))+Math.random()*noise;
     if(s>bs){ bs=s; best=ms[i]; }
   }
   return best;
@@ -607,22 +654,45 @@ function sqName(i){ return FILES[i&7]+(8-(i>>3)); }
 (function buildLegend(){
   var h='';
   ['k','q','r','n','b','p'].forEach(function(t){
-    h+='<div class="arm">'+svg(t,'lg')+'<div><div class="nm">'+cap1(NAMES[t])+'</div><div class="wp">'+INFO[t]+'</div></div></div>';
+    h+='<button type="button" class="ui" data-t="'+t+'" aria-expanded="false" aria-describedby="tip" aria-label="'+cap1(NAMES[t])+': uitleg">'+svg(t,'lg')+'<span class="nm">'+cap1(NAMES[t])+'</span></button>';
   });
   $('#legend').innerHTML=h;
 })();
+// Uitleg als popup: bij erover bewegen met de muis, of aantikken (nog een keer tikken of ergens anders tikken sluit hem).
+var tipEl=$('#tip'), tipFor=null, tipPinned=false;
+function showTip(btn,pin){
+  var t=btn.dataset.t;
+  $('#tipName').textContent=cap1(NAMES[t]); $('#tipText').textContent=INFO[t];
+  tipEl.hidden=false; tipFor=btn; tipPinned=!!pin;
+  [].forEach.call(document.querySelectorAll('.ui'),function(b){ b.setAttribute('aria-expanded',String(b===btn)); });
+  var r=btn.getBoundingClientRect(), w=tipEl.offsetWidth, h=tipEl.offsetHeight, vw=innerWidth, vh=innerHeight, x, y;
+  if(r.left-w-12>=8){ x=r.left-w-12; y=r.top; }            // links van de knop (naast het bord)
+  else { x=r.left; y=r.top-h-12; if(y<8) y=r.bottom+12; }   // anders erboven of eronder
+  x=Math.max(8,Math.min(vw-w-8,x)); y=Math.max(8,Math.min(vh-h-8,y));
+  tipEl.style.left=Math.round(x)+'px'; tipEl.style.top=Math.round(y)+'px';
+}
+function hideTip(){ tipEl.hidden=true; tipFor=null; tipPinned=false; [].forEach.call(document.querySelectorAll('.ui'),function(b){ b.setAttribute('aria-expanded','false'); }); }
+$('#legend').addEventListener('pointerover',function(e){ var b=e.target.closest('.ui'); if(b&&e.pointerType==='mouse'&&!tipPinned) showTip(b,false); });
+$('#legend').addEventListener('pointerout',function(e){ var b=e.target.closest('.ui'); if(b&&e.pointerType==='mouse'&&!tipPinned&&!b.contains(e.relatedTarget)) hideTip(); });
+$('#legend').addEventListener('click',function(e){ var b=e.target.closest('.ui'); if(!b) return; if(tipFor===b&&tipPinned) hideTip(); else showTip(b,true); });
+$('#legend').addEventListener('focusin',function(e){ var b=e.target.closest('.ui'); if(b&&!tipPinned) showTip(b,false); });
+$('#legend').addEventListener('focusout',function(){ if(!tipPinned) hideTip(); });
+document.addEventListener('pointerdown',function(e){ if(tipPinned&&!e.target.closest('.ui')) hideTip(); });
+addEventListener('resize',function(){ if(tipFor) showTip(tipFor,tipPinned); });
 
 var S=null, gidCounter=0;
 function fresh(mode,level){
   var b=startBoard();
   return {board:b,turn:'w',sel:null,moves:[],legalAll:gen(b,'w'),last:null,pop:-1,over:null,busy:false,
-    mode:mode,level:level,capW:[],capB:[],log:[],gid:++gidCounter};
+    mode:mode,level:level,capW:[],capB:[],log:[],gid:++gidCounter,rep:(function(){ var o={}; o[posKey(b,'w')]=1; return o; })()};
 }
 var LEVEL_NAME=['','Makkelijk','Gemiddeld','Moeilijk'];
 var startLevel=+PF.store.get('niveau',1); if(!(startLevel>=1&&startLevel<=3)) startLevel=1; // eerste keer Makkelijk, daarna de laatste keuze
-S=fresh('cpu',startLevel); showLevel();
+var startMode=PF.store.get('modus','cpu')==='two'?'two':'cpu';
+var pick={mode:startMode,level:startLevel}; // keuze in het menu, geldt vanaf het volgende potje
+S=fresh(startMode,startLevel); S.started=false;
 
-function humanTurn(){ return !S.over && !S.busy && (S.mode==='two' || S.turn==='w'); }
+function humanTurn(){ return S.started && !S.over && !S.busy && (S.mode==='two' || S.turn==='w'); }
 
 boardEl.addEventListener('click',function(e){
   var t=e.target.closest('.sq'); if(!t) return;
@@ -669,9 +739,10 @@ function renderStatus(){
   var chip=$('#turnText'), dot=$('#turnDot'), al=$('#alertText');
   var col=S.turn;
   dot.className='dot '+col;
+  $('#modeText').textContent=S.mode==='cpu'?'Tegen computer · '+LEVEL_NAME[S.level]:'Twee spelers';
   if(S.over){ chip.textContent='Spel afgelopen'; al.hidden=true; return; }
-  if(S.mode==='cpu'&&col==='b') chip.textContent='Computer plant zijn aanval…';
-  else if(S.mode==='cpu') chip.textContent='Jij bent aan zet (wit)';
+  if(S.mode==='cpu'&&col==='b') chip.textContent='Computer denkt na…';
+  else if(S.mode==='cpu') chip.textContent='Jij bent aan zet';
   else chip.textContent=(col==='w'?'Wit':'Zwart')+' is aan zet';
   al.hidden=!inCheck(S.board,col);
 }
@@ -698,6 +769,7 @@ function renderOver(){
     if(S.mode==='cpu') text=(t.winner==='w'?'Jij wint. Het vijandelijke konvooi is weg.':'De computer wint deze ronde.')+' Niveau: '+LEVEL_NAME[S.level]+'.';
     else text=(t.winner==='w'?'Wit':'Zwart')+' wint.';
   } else if(t.type==='stalemate'){ title='Vastgelopen'; text='De speler aan zet heeft geen acties meer. Gelijkspel.'; }
+  else if(t.type==='repeat'){ title='Remise'; text='Dezelfde stelling kwam drie keer voor. Gelijkspel.'; }
   else { title='Remise'; text='Er zijn alleen nog konvooien over. Gelijkspel.'; }
   $('#oTitle').textContent=title; $('#oText').textContent=text; o.hidden=false;
 }
@@ -839,6 +911,9 @@ async function doMove(m){
     pushLog('Konvooi vernietigd! '+(S.over.winner==='w'?'Wit':'Zwart')+' wint.',true);
   } else if(onlyKings(S.board)) S.over={type:'draw'};
   else if(!S.legalAll.length) S.over={type:'stalemate'};
+  else if((S.rep[posKey(S.board,S.turn)]=(S.rep[posKey(S.board,S.turn)]||0)+1)>=3){
+    S.over={type:'repeat'}; pushLog('Dezelfde stelling voor de derde keer: remise.',true);
+  }
   else if(inCheck(S.board,S.turn)) pushLog('Het konvooi van '+(S.turn==='w'?'wit':'zwart')+' ligt onder vuur!',true);
   S.busy=false; render();
   maybeAI();
@@ -848,28 +923,44 @@ function maybeAI(){
   var gid=S.gid; S.busy=true; renderStatus();
   setTimeout(function(){
     if(gid!==S.gid) return;
-    var m=pickMove(S.board,'b',S.level);
+    var m=pickMove(S.board,'b',S.level,S.rep);
     if(m) doMove(m); else S.busy=false;
   },350);
 }
 function newGame(){
-  var mode=S.mode, level=S.level;
   fxEl.innerHTML='';
-  S=fresh(mode,level); render();
+  S=fresh(pick.mode,pick.level); S.started=true; closeMenu(); render();
 }
-
-$('#newBtn').addEventListener('click',newGame);
-$('#againBtn').addEventListener('click',newGame);
-function setMode(m){
-  $('#mCpu').setAttribute('aria-pressed',m==='cpu'?'true':'false');
-  $('#mTwo').setAttribute('aria-pressed',m==='two'?'true':'false');
-  $('#lvlRow').hidden=(m!=='cpu');
-  S.mode=m; newGame();
+/* ---------- startmenu ---------- */
+var menuEl=$('#menu');
+function inProgress(){ return S.started&&!S.over&&Object.keys(S.rep).length>1; }
+function openMenu(){
+  hideTip(); showPick();
+  $('#resumeBtn').hidden=!inProgress();
+  menuEl.hidden=false; $('#newBtn').focus();
 }
+function closeMenu(){ menuEl.hidden=true; }
+function showPick(){
+  $('#mCpu').setAttribute('aria-pressed',String(pick.mode==='cpu'));
+  $('#mTwo').setAttribute('aria-pressed',String(pick.mode==='two'));
+  $('#lvlRow').hidden=(pick.mode!=='cpu');
+  [].forEach.call($('#level').children,function(b){ b.setAttribute('aria-pressed',String(+b.dataset.v===pick.level)); });
+}
+function setMode(m){ pick.mode=m; PF.store.set('modus',m); showPick(); }
 $('#mCpu').addEventListener('click',function(){ setMode('cpu'); });
 $('#mTwo').addEventListener('click',function(){ setMode('two'); });
-function showLevel(){ [].forEach.call($('#level').children,function(b){ b.setAttribute('aria-pressed',String(+b.dataset.v===S.level)); }); }
-$('#level').addEventListener('click',function(e){ var b=e.target.closest('button'); if(!b) return; S.level=+b.dataset.v; PF.store.set('niveau',S.level); showLevel(); });
+$('#level').addEventListener('click',function(e){ var b=e.target.closest('button'); if(!b) return; pick.level=+b.dataset.v; PF.store.set('niveau',pick.level); showPick(); });
+$('#newBtn').addEventListener('click',newGame);
+$('#resumeBtn').addEventListener('click',closeMenu);
+$('#againBtn').addEventListener('click',newGame);
+$('#overMenuBtn').addEventListener('click',openMenu);
+$('#menuBtn').addEventListener('click',openMenu);
+addEventListener('keydown',function(e){
+  if(e.key!=='Escape') return;
+  if(!tipEl.hidden){ hideTip(); return; }
+  if(menuEl.hidden) openMenu(); else if(inProgress()) closeMenu();
+});
+showPick();
 
 render();
 })();
