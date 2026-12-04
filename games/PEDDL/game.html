@@ -9,12 +9,12 @@
 {
 	"title": "Peddelpaniek",
 	"code": "PEDDL",
-	"version": "1.0.0",
+	"version": "1.1.0",
 	"description": "Twee man in een kano. Jij zit achterin en stuurt met je peddel. Ontwijk stenen, krokodillen en radioactieve vaten en vis je lunch uit de rivier!",
 	"categories": ["Actie", "Arcade", "Avontuur"],
 	"age": "6+",
 	"author": "Nathan Waelkens",
-	"changelog": "Eerste versie: 10 levels met steeds nieuwe obstakels, daarna stroomversnellingen en tegenstroom. Punten per opgevist broodje, keer het level.",
+	"changelog": "Levels zijn korter (250 meter), er is een pauzeknop (of P) en met pijltje omhoog/omlaag laat je de voorste roeier sneller of langzamer peddelen zolang je de toets vasthoudt.",
 	"score": { "order": "desc", "label": "punten" }
 }
 </script>
@@ -85,7 +85,7 @@ const ctx = cv.getContext('2d');
 ctx.imageSmoothingEnabled = false;
 PF.fit(cv, { mode: 'integer' });
 
-const W = 256, H = 224, CY = 170, PXM = 7, LEN = 500;
+const W = 256, H = 224, CY = 170, PXM = 7, LEN = 250;
 const F_TINY = '8px "Tiny5", monospace', F_BIG = '16px "Press Start 2P", monospace', F_PS = '8px "Press Start 2P", monospace';
 
 // ---- Hulpjes
@@ -207,7 +207,7 @@ function setupLevel(L) {
   zones = [];
   if (L >= 10 && !counter) {
     const n = Math.min(4, 1 + Math.floor((L - 10) / 2));
-    for (let i = 0; i < n; i++) { const s = 70 + (i + R() * 0.5) * (380 / n); zones.push({ s, e: s + 28 + R() * 18 }); }
+    for (let i = 0; i < n; i++) { const s = 40 + (i + R() * 0.5) * ((LEN - 100) / n); zones.push({ s, e: s + 28 + R() * 18 }); }
   }
   // obstakels in rijen, met altijd een doorgang
   const avail = Object.keys(INTRO).filter((tp) => INTRO[tp] <= L && tp !== 'rapids');
@@ -258,13 +258,16 @@ function setupLevel(L) {
 // ---- Toestand
 let state = 'title', t = 0, stT = 0, score = 0, levelStartScore = 0, lives = 3, best = PF.store.get('best', 0), deathMsg = '', killer = '';
 let camPx = 0, waterPhase = 0, foamPhase = 0, wakeT = 0, scoreSent = false, tops = [], usedTouch = false, quacked = new Set();
-const c = { x: 128, wy: 0, th: 0, om: 0, boost: 0, sSide: 1, sT: 9, queued: 0, fSide: 1, fPh: 0 };
+const c = { x: 128, wy: 0, th: 0, om: 0, boost: 0, sSide: 1, sT: 9, queued: 0, fSide: 1, fPh: 0, pace: 1 };
 let parts = [], pops = [];
 const held = { '-1': new Set(), '1': new Set() };
+const paceHeld = { '-1': new Set(), '1': new Set() }; // voorste roeier: 1 = sneller, -1 = langzamer (zolang ingedrukt)
+let paused = false;
+const PACE_FAST = 1.4, PACE_SLOW = 0.6;
 PF.topscores((l) => { tops = l || []; });
 
 function resetCanoe() {
-  Object.assign(c, { x: cxAt(0), wy: 0, th: 0, om: 0, boost: 0, sSide: 1, sT: 9, queued: 0, fSide: 1, fPh: 0 });
+  Object.assign(c, { x: cxAt(0), wy: 0, th: 0, om: 0, boost: 0, sSide: 1, sT: 9, queued: 0, fSide: 1, fPh: 0, pace: 1 });
   parts = []; pops = []; quacked = new Set();
 }
 function toTitle() { setupLevel(1); objs = []; breads = []; resetCanoe(); state = 'title'; stT = 0; }
@@ -307,12 +310,24 @@ const SFX = {
   start: () => { tone(392, 0.1, 'square', 0.12); tone(784, 0.15, 'square', 0.12, 0, 0.1); },
 };
 function toggleMute() { muted = !muted; PF.store.set('muted', muted); if (master) master.gain.value = muted ? 0 : 0.3; }
-PF.onPause(() => { if (actx) actx.suspend(); });
+PF.onPause(() => { if (actx) actx.suspend(); setPause(true); });
 PF.onResume(() => { if (actx) actx.resume(); });
 
 // ---- Invoer
 // side: -1 = links peddelen (neus naar rechts), 1 = rechts peddelen (neus naar links)
 const KEYSIDE = { ArrowLeft: -1, ShiftLeft: -1, KeyA: -1, ArrowRight: 1, ShiftRight: 1, KeyD: 1 };
+const KEYPACE = { ArrowUp: 1, KeyW: 1, ArrowDown: -1, KeyS: -1 };
+const canPause = () => state === 'play' || state === 'sink' || state === 'done';
+function clearHeld() { for (const k of ['-1', '1']) { held[k].clear(); paceHeld[k].clear(); } }
+function setPause(on) {
+  if (on && !canPause()) return;
+  if (paused === on) return;
+  paused = on; clearHeld();
+}
+// knoppen op het canvas: pauze (HUD), geluid (HUD), tempo (onderin, bij aanraken)
+const BTN_PAUSE = { x: 222, y: 0, w: 14, h: 16 };
+const BTN_SLOW = { x: 84, y: H - 18, w: 42, h: 14 }, BTN_FAST = { x: 130, y: H - 18, w: 42, h: 14 };
+const inBtn = (p, b) => p.x >= b.x && p.x < b.x + b.w && p.y >= b.y && p.y < b.y + b.h;
 function stroke(side) {
   if (c.sT < 0.12) { c.queued = side; return; }
   c.sSide = side; c.sT = 0; c.queued = 0;
@@ -330,26 +345,38 @@ function press(side) {
 addEventListener('keydown', (e) => {
   if (e.code === 'KeyM') { audio(); toggleMute(); return; }
   if (e.code === 'Escape') { PF.back(); return; }
-  const side = KEYSIDE[e.code];
-  if (side || e.code === 'Space' || e.code === 'Enter') e.preventDefault();
+  if (e.code === 'KeyP') { if (!e.repeat) { audio(); setPause(!paused); } return; }
+  const side = KEYSIDE[e.code], pace = KEYPACE[e.code];
+  if (side || pace || e.code === 'Space' || e.code === 'Enter') e.preventDefault();
   if (e.repeat) return;
   usedTouch = false;
+  if (paused) { if (e.code === 'Space' || e.code === 'Enter') { audio(); setPause(false); } return; }
+  if (pace) { if (state === 'play') paceHeld[pace].add(e.code); return; }
   if (side) { held[side].add(e.code); press(side); }
   else if (e.code === 'Space' || e.code === 'Enter') press(0);
 });
-addEventListener('keyup', (e) => { const side = KEYSIDE[e.code]; if (side) held[side].delete(e.code); });
+addEventListener('keyup', (e) => {
+  const side = KEYSIDE[e.code], pace = KEYPACE[e.code];
+  if (side) held[side].delete(e.code);
+  if (pace) paceHeld[pace].delete(e.code);
+});
 const toCanvas = (e) => { const r = cv.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width * W, y: (e.clientY - r.top) / r.height * H }; };
 addEventListener('pointerdown', (e) => {
   const p = toCanvas(e);
   if (e.pointerType === 'touch') usedTouch = true;
   if (p.x >= 236 && p.y <= 16) { audio(); toggleMute(); return; }
+  if (canPause() && inBtn(p, BTN_PAUSE)) { audio(); setPause(!paused); return; }
+  if (paused) { audio(); setPause(false); return; }
+  if (state === 'play' && usedTouch && (inBtn(p, BTN_SLOW) || inBtn(p, BTN_FAST))) {
+    paceHeld[inBtn(p, BTN_FAST) ? 1 : -1].add('p' + e.pointerId); return;
+  }
   const side = p.x < W / 2 ? -1 : 1;
   if (state === 'play') held[side].add('p' + e.pointerId);
   press(side);
 });
-const release = (e) => { held[-1].delete('p' + e.pointerId); held[1].delete('p' + e.pointerId); };
+const release = (e) => { for (const k of ['-1', '1']) { held[k].delete('p' + e.pointerId); paceHeld[k].delete('p' + e.pointerId); } };
 addEventListener('pointerup', release); addEventListener('pointercancel', release);
-addEventListener('blur', () => { held[-1].clear(); held[1].clear(); });
+addEventListener('blur', clearHeld);
 
 // ---- Kano
 const STROKE = 0.3, YAW = 0.85, DAMP = 3.6, LAT = 2.6;
@@ -376,8 +403,10 @@ function updateCanoe(dt, steer) {
   c.sT += dt;
   if (c.sT < STROKE) { c.om += -c.sSide * (YAW / STROKE) * dt; c.boost += (0.45 / STROKE) * dt; }
   else if (c.queued) { const q = c.queued; c.queued = 0; c.sT = 1; stroke(q); }
-  // voorste roeier: peddelt om en om, geeft een klein beetje draai
-  c.fPh += dt / 0.7;
+  // voorste roeier: peddelt om en om, geeft een klein beetje draai; tempo met pijltje omhoog/omlaag
+  const pt = !steer ? 1 : paceHeld[1].size && !paceHeld[-1].size ? PACE_FAST : paceHeld[-1].size && !paceHeld[1].size ? PACE_SLOW : 1;
+  c.pace += (pt - c.pace) * Math.min(1, 6 * dt);
+  c.fPh += dt / 0.7 * c.pace;
   if (c.fPh >= 1) {
     c.fPh -= 1; c.fSide = -c.fSide;
     const p = canoeLocalToWorld(c.fSide * 7, -10);
@@ -391,7 +420,7 @@ function updateCanoe(dt, steer) {
   c.th += c.om * dt;
   const lim = 1.4;
   if (c.th > lim) { c.th = lim; c.om = Math.min(0, c.om); } else if (c.th < -lim) { c.th = -lim; c.om = Math.max(0, c.om); }
-  const s = paddle + c.boost;
+  const s = paddle * c.pace + c.boost;
   c.wy += (s * Math.cos(c.th) + f) * dt;
   c.x += (s * Math.sin(c.th) * PXM * LAT + f * PXM * slopeAt(Y)) * dt;
   // oevers: stoten, niet zinken
@@ -511,6 +540,7 @@ function updateParts(dt) {
 // ---- Hoofdloop
 let demoWy = 0;
 function update(dt) {
+  if (paused) return;
   t += dt; stT += dt;
   if (state === 'title') {
     demoWy += 4 * dt;
@@ -763,26 +793,33 @@ function drawSpeaker(x, y) {
   else { ctx.fillRect(x + 6, y + 4, 1, 2); ctx.fillRect(x + 8, y + 2, 1, 6); }
 }
 
+function drawPauseBtn(x, y) {
+  ctx.fillStyle = paused ? PAL.y : PAL.w;
+  if (paused) { for (let i = 0; i < 5; i++) ctx.fillRect(x + 1 + i, y + i, 1, 10 - 2 * i); } // speelknop
+  else { ctx.fillRect(x + 1, y, 2, 10); ctx.fillRect(x + 5, y, 2, 10); }
+}
+
 function drawHUD() {
   ctx.fillStyle = '#000000'; ctx.fillRect(0, 0, W, 13);
   ctx.fillStyle = PAL.g; ctx.fillRect(0, 13, W, 1);
   for (let i = 0; i < 3; i++) if (i < lives) ctx.drawImage(SP.life, 2 + i * 11, 5);
   txt('LV' + lv, 37, 3, PAL.w, F_TINY, 'left', false);
   // voortgang
-  const bx = 60, bw = 54, p = clamp(c.wy / LEN, 0, 1);
+  const bx = 58, bw = 40, p = clamp(c.wy / LEN, 0, 1);
   ctx.fillStyle = PAL.g; ctx.fillRect(bx, 4, bw, 6); ctx.fillStyle = '#000000'; ctx.fillRect(bx + 1, 5, bw - 2, 4);
   ctx.fillStyle = PAL.n; ctx.fillRect(bx + 1, 5, Math.round((bw - 2) * p), 4);
   txt(Math.floor(clamp(c.wy, 0, LEN)) + 'M', bx + bw + 3, 3, PAL.h, F_TINY, 'left', false);
   // stroming
-  const f = flowAt(c.wy), ax = 146;
+  const f = flowAt(c.wy), ax = 128;
   ctx.fillStyle = f >= 0 ? PAL.u : PAL.o;
   for (let i = 0; i < 4; i++) { const yy = f >= 0 ? 3 + i : 9 - i; ctx.fillRect(ax - i, yy, 2 * i + 1, 1); }
   ctx.fillRect(ax, f >= 0 ? 7 : 3, 1, 3);
-  txt((f >= 0 ? 'MEE ' : 'TEGEN ') + Math.abs(f).toFixed(1), ax + 6, 3, f >= 0 ? PAL.u : PAL.o, F_TINY, 'left', false);
+  txt((f >= 0 ? 'MEE ' : 'TEGEN ') + Math.abs(f).toFixed(Math.abs(f) >= 10 ? 0 : 1), ax + 6, 3, f >= 0 ? PAL.u : PAL.o, F_TINY, 'left', false);
   // score
   ctx.font = F_TINY; const sw = ctx.measureText(String(score)).width;
-  txt(String(score), 238, 3, PAL.y, F_TINY, 'right', false);
-  ctx.drawImage(SP.bun, Math.round(238 - sw - 11), 4);
+  txt(String(score), 220, 3, PAL.y, F_TINY, 'right', false);
+  ctx.drawImage(SP.bun, Math.round(220 - sw - 11), 4);
+  drawPauseBtn(227, 2);
   drawSpeaker(244, 2);
 }
 
@@ -794,6 +831,19 @@ function drawTouchHints() {
     ctx.fillStyle = '#000000'; ctx.fillRect(x + 1, H - 17, 38, 12);
     txt(side < 0 ? '< LINKS' : 'RECHTS >', x + 20, H - 15, on ? PAL.y : PAL.h, F_TINY, 'center', false);
   }
+  for (const [b, d, lab] of [[BTN_SLOW, -1, 'TRAAG'], [BTN_FAST, 1, 'SNEL']]) {
+    const on = paceHeld[d].size > 0;
+    ctx.fillStyle = on ? PAL.y : PAL.g; ctx.fillRect(b.x, b.y, b.w, b.h);
+    ctx.fillStyle = '#000000'; ctx.fillRect(b.x + 1, b.y + 1, b.w - 2, b.h - 2);
+    txt(lab, b.x + b.w / 2, b.y + 3, on ? PAL.y : PAL.h, F_TINY, 'center', false);
+  }
+}
+
+function drawPaused() {
+  if (!paused) return;
+  panel(48, 70, 160, 50);
+  txt('PAUZE', 128, 77, PAL.y, F_BIG, 'center', false);
+  txt('TIK, SPATIE OF P: VERDER', 128, 100, PAL.h, F_TINY, 'center', false);
 }
 
 function drawLevelBanner() {
@@ -803,7 +853,7 @@ function drawLevelBanner() {
   const h = nw ? 70 : 50;
   panel(28, 34, 200, h);
   txt('LEVEL ' + lv, 128, 40, PAL.y, F_BIG, 'center', false);
-  let info = counter ? 'TEGENSTROOM! PEDDEL HARD VOOR VAART' : lv > 10 ? 'HET WATER GAAT STEEDS HARDER!' : lv === 1 ? 'RUSTIG BEGINNEN: 500 METER' : '500 METER, IETS MEER STROMING';
+  let info = counter ? 'TEGENSTROOM! PEDDEL HARD VOOR VAART' : lv > 10 ? 'HET WATER GAAT STEEDS HARDER!' : lv === 1 ? 'RUSTIG BEGINNEN: ' + LEN + ' METER' : LEN + ' METER, IETS MEER STROMING';
   txt(info, 128, 60, counter ? PAL.o : PAL.w, F_TINY, 'center', false);
   if (nw) {
     txt('NIEUW: ' + NEWNAME[nw], 128, 74, PAL.p, F_TINY, 'center', false);
@@ -823,16 +873,17 @@ function drawTitle() {
   txt('PANIEK', 128, 48, PAL.p, F_BIG, 'center', false);
   const L = [
     ['Jij zit achterin de kano en stuurt!', PAL.w],
-    ['', 0],
     ['<  of LINKER SHIFT : peddel links', PAL.u],
     ['    de neus draait naar RECHTS', PAL.h],
     ['>  of RECHTER SHIFT : peddel rechts', PAL.u],
     ['    de neus draait naar LINKS', PAL.h],
+    ['^ / v vasthouden: voorin sneller / trager', PAL.u],
+    ['P: pauze', PAL.u],
     ['Telefoon: tik links of rechts op het scherm', PAL.h],
     ['', 0],
     ['Vis je lunch op, ontwijk de rest. 3 kano\'s.', PAL.w],
   ];
-  L.forEach(([s, col], i) => { if (s) txt(s, 128, 70 + i * 10, col, F_TINY, 'center', false); });
+  L.forEach(([s, col], i) => { if (s) txt(s, 128, 68 + i * 9, col, F_TINY, 'center', false); });
   // topscores
   let y = 162;
   if (tops.length) {
@@ -857,6 +908,7 @@ function draw() {
   drawRapidWarn();
   drawTouchHints();
   drawLevelBanner();
+  if (paused) { drawPaused(); return; }
   if (state === 'sink') {
     panel(20, 60, 216, 34);
     txt('PLONS!', 128, 65, PAL.p, F_BIG, 'center', false);

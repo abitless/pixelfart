@@ -6,7 +6,7 @@
         "Actie"
     ],
     "published": "2026-12-03",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "description": "Twee man in een kano. Jij zit achterin en stuurt met je peddel. Ontwijk stenen, krokodillen en radioactieve vaten en vis je lunch uit de rivier!",
     "author": "NAT",
     "age": "ALL",
@@ -22,6 +22,11 @@
         "art": "CC-BY-SA-4.0"
     },
     "changelog": [
+        {
+            "version": "1.1.0",
+            "date": "2026-12-04",
+            "notes": "Peddelpaniek 1.1.0: levels zijn nu half zo lang (250 meter), er is een pauzeknop (of druk op P), en met pijltje omhoog of omlaag laat je de voorste roeier sneller of trager peddelen zolang je de toets vasthoudt. Op de telefoon gaat dat met de knoppen SNEL en TRAAG onderin."
+        },
         {
             "version": "1.0.0",
             "date": "2026-12-03",
