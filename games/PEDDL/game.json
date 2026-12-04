@@ -1,0 +1,31 @@
+{
+    "title": "Peddelpaniek",
+    "code": "PEDDL",
+    "categories": [
+        "Arcade",
+        "Actie"
+    ],
+    "published": "2026-12-03",
+    "version": "1.0.0",
+    "description": "Twee man in een kano. Jij zit achterin en stuurt met je peddel. Ontwijk stenen, krokodillen en radioactieve vaten en vis je lunch uit de rivier!",
+    "author": "NAT",
+    "age": "ALL",
+    "thumbnail": "thumb.png",
+    "social": "social.png",
+    "file": "game.html",
+    "score": {
+        "order": "desc",
+        "label": "punten"
+    },
+    "license": {
+        "code": "GPL-3.0-or-later",
+        "art": "CC-BY-SA-4.0"
+    },
+    "changelog": [
+        {
+            "version": "1.0.0",
+            "date": "2026-12-03",
+            "notes": "Eerste versie: 10 levels met steeds nieuwe obstakels, daarna stroomversnellingen en tegenstroom. Punten per opgevist broodje, keer het level."
+        }
+    ]
+}

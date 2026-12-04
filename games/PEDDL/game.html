@@ -1,0 +1,885 @@
+<!doctype html>
+<!-- Pixelfart · Peddelpaniek · © 2026 Nathan Waelkens · code: GPL-3.0-or-later · graphics & geluid: CC BY-SA 4.0 -->
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Peddelpaniek</title>
+<script type="application/json" id="pixelfart">
+{
+	"title": "Peddelpaniek",
+	"code": "PEDDL",
+	"version": "1.0.0",
+	"description": "Twee man in een kano. Jij zit achterin en stuurt met je peddel. Ontwijk stenen, krokodillen en radioactieve vaten en vis je lunch uit de rivier!",
+	"categories": ["Actie", "Arcade", "Avontuur"],
+	"age": "6+",
+	"author": "Nathan Waelkens",
+	"changelog": "Eerste versie: 10 levels met steeds nieuwe obstakels, daarna stroomversnellingen en tegenstroom. Punten per opgevist broodje, keer het level.",
+	"score": { "order": "desc", "label": "punten" }
+}
+</script>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; }
+  body { display: grid; place-items: center; }
+  canvas { image-rendering: pixelated; display: block; }
+</style>
+</head>
+<body>
+<canvas id="game" width="256" height="224"></canvas>
+<script>
+// Pixelfart-platformbrug: op pixelfart.nl de echte SDK, los geopend deze eenvoudige vervanging.
+const PF = window.Pixelfart || (() => {
+  const onP = [], onR = [];
+  document.addEventListener('visibilitychange', () => (document.hidden ? onP : onR).forEach((f) => f()));
+  const note = (t) => { // testmelding bovenin; alleen los geopend, nooit op de site
+    let n = document.getElementById('pf-test');
+    if (!n) {
+      n = document.createElement('div'); n.id = 'pf-test'; n.title = 'Klik om te verbergen';
+      n.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:99;padding:4px 8px;background:#ffcf4a;color:#000;'
+        + 'font:12px/1.4 monospace;text-align:center;cursor:pointer';
+      n.onclick = () => n.remove(); document.body.appendChild(n);
+    }
+    n.textContent = t;
+  };
+  const intro = () => note('TESTVERSIE · Topscores en pixelfonts werken pas als de game op pixelfart.nl staat. '
+    + 'Klaar? Stuur dit HTML-bestand naar Pixelfart. (klik om te verbergen)');
+  if (document.body) intro(); else addEventListener('DOMContentLoaded', intro);
+  return {
+    inSite: false,
+    get paused() { return document.hidden; },
+    fit(cv, o = {}) {
+      const go = () => {
+        let s = Math.min(innerWidth / cv.width, innerHeight / cv.height);
+        if (o.mode === 'integer' && s >= 1) s = Math.floor(s);
+        cv.style.width = Math.floor(cv.width * s) + 'px'; cv.style.height = Math.floor(cv.height * s) + 'px';
+      };
+      cv.style.imageRendering = 'pixelated'; addEventListener('resize', go); go(); return go;
+    },
+    loop(update, o = {}) {
+      let last = 0, raf = 0, on = true; const gap = 1000 / (o.fps || 60) - 1;
+      const frame = (t) => {
+        raf = 0; if (!on || document.hidden) return; raf = requestAnimationFrame(frame);
+        if (last && t - last < gap) return;
+        const dt = last ? Math.min((t - last) / 1000, 0.1) : 0; last = t; update(dt); if (o.draw) o.draw();
+      };
+      const go = () => { if (!raf && on && !document.hidden) { last = 0; raf = requestAnimationFrame(frame); } };
+      onR.push(go); go();
+      return { stop() { on = false; cancelAnimationFrame(raf); raf = 0; }, start() { on = true; go(); } };
+    },
+    onPause: (f) => onP.push(f), onResume: (f) => onR.push(f),
+    fonts: () => Promise.resolve(),
+    text: (c, s, x, y) => c.fillText(s, Math.round(x), Math.round(y)),
+    topscores() {}, // los geopend is er geen topscorelijst
+    score(n) { note('TESTVERSIE · Score ' + Math.floor(n) + ': online vraagt de site nu om 3 letters voor de topscorelijst.'); },
+    back() { note('TESTVERSIE · Online ga je nu terug naar pixelfart.nl.'); },
+    store: {
+      get(k, d) { try { const v = localStorage.getItem('pf:' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+      set(k, v) { try { localStorage.setItem('pf:' + k, JSON.stringify(v)); } catch (e) {} },
+    },
+  };
+})();
+
+// ================================================================== Peddelpaniek
+const cv = document.getElementById('game');
+const ctx = cv.getContext('2d');
+ctx.imageSmoothingEnabled = false;
+PF.fit(cv, { mode: 'integer' });
+
+const W = 256, H = 224, CY = 170, PXM = 7, LEN = 500;
+const F_TINY = '8px "Tiny5", monospace', F_BIG = '16px "Press Start 2P", monospace', F_PS = '8px "Press Start 2P", monospace';
+
+// ---- Hulpjes
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+function mulberry32(a) { return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+let HS = 0;
+function h2(x, y) { let n = (Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263) + HS) | 0; n = Math.imul(n ^ (n >>> 13), 1274126177); n ^= n >>> 16; return (n >>> 0) / 4294967296; }
+
+// ---- Palet
+const PAL = { k: '#1a1a1a', g: '#6a6a6a', G: '#9a9a9a', h: '#c8c8c8', w: '#f2f2f2', b: '#6b3d1c', B: '#b8702e', T: '#e0a860',
+  Y: '#f8d898', y: '#ffcf4a', o: '#ff9a4a', O: '#c86a20', r: '#e04040', R: '#8e2020', n: '#4a9a3c', e: '#3d8534',
+  N: '#2f6e30', D: '#1d4a24', p: '#ff5c8a', u: '#6ec9ff', v: '#3a86c8', U: '#2a62a0', i: '#a8dcff', s: '#f0c090',
+  m: '#8a7f9e', d: '#4e4560', l: '#7dff5a', c: '#d6c08a' };
+const C32 = {};
+for (const k in PAL) { const h = PAL[k]; const r = parseInt(h.slice(1, 3), 16), g = parseInt(h.slice(3, 5), 16), b = parseInt(h.slice(5, 7), 16); C32[k] = ((255 << 24) | (b << 16) | (g << 8) | r) >>> 0; }
+
+// ---- Sprites
+function mk(w, h, fn) { const c = document.createElement('canvas'); c.width = w; c.height = h; const x = c.getContext('2d'); for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const ch = fn(i, j); if (ch && ch !== '.') { x.fillStyle = PAL[ch]; x.fillRect(i, j, 1, 1); } } return c; }
+function spr(rows) { const w = Math.max(...rows.map((r) => r.length)); return mk(w, rows.length, (i, j) => rows[j][i]); }
+function flip(s) { const c = document.createElement('canvas'); c.width = s.width; c.height = s.height; const x = c.getContext('2d'); x.scale(-1, 1); x.drawImage(s, -s.width, 0); return c; }
+
+function rockSpr(r) {
+  const S = 2 * r + 1, ry = r * 0.78;
+  return mk(S, S, (x, y) => {
+    const dx = (x - r) / r, dy = (y - r) / ry, d = dx * dx + dy * dy;
+    if (d > 1) return null;
+    if (d > 0.7) return 'k';
+    const s = -dx * 0.5 - dy * 0.7 + (h2(x, y + r * 13) - 0.5) * 0.5;
+    return s > 0.35 ? 'h' : s > -0.1 ? 'G' : 'g';
+  });
+}
+function logSpr(L) {
+  return mk(L, 7, (x, y) => {
+    if (y === 0 || y === 6) return x < 1 || x > L - 2 ? null : 'b';
+    if (x === 0 || x === L - 1) return 'b';
+    if (x <= 2) return y === 3 && x === 1 ? 'B' : 'T';
+    if (h2(x * 3, y * 7 + L) < 0.22) return 'b';
+    return y === 1 ? 'T' : y === 5 ? 'O' : 'B';
+  });
+}
+function treeSpr(seed) {
+  return mk(11, 11, (x, y) => {
+    const dx = x - 5, dy = y - 5, d = Math.sqrt(dx * dx + dy * dy);
+    if (d > 5.3 - h2(x + seed, y) * 0.8) return null;
+    const s = (-dx - dy) / 7 + (h2(x * 2 + seed, y * 3) - 0.5) * 0.5;
+    return d > 4.4 ? 'D' : s > 0.4 ? 'n' : s > -0.3 ? 'N' : 'D';
+  });
+}
+const SP = {
+  rocks: [rockSpr(4), rockSpr(5), rockSpr(6), rockSpr(8)],
+  logs: [logSpr(28), logSpr(36), logSpr(44)],
+  trees: [treeSpr(1), treeSpr(7), treeSpr(19)],
+  pine: spr(['....D....', '...DND...', '...NnN...', '..DNnND..', '..NnnnN..', '.DNnNnND.', '.NnnnnnN.', 'DNNnNnNND', 'DDDDDDDDD', '....b....', '....b....']),
+  bush: spr(['..NN.', '.NnNN', 'NNNND', '.DDD.']),
+  boulder: spr(['.GG..', 'GhGg.', 'GGggk', '.gkk.']),
+  bun: spr(['..bbbb..', '.bTYYTb.', 'bTYTTTTb', 'bTTTTTBb', '.bBBBBb.', '..bbbb..']),
+  kren: spr(['..bbbb..', '.bTYkTb.', 'bkTTTkTb', 'bTTkTTBb', '.bBkBBb.', '..bbbb..']),
+  crois: spr(['.bb....bb.', 'bTb.bb.bTb', 'bTTbTTbTTb', '.bTTTTTTb.', '..bBBBBb..', '...bbbb...']),
+  bag: spr(['.bbbbbbbbbbbbbb.', 'bTYbTYbTYbTYbTTb', 'bTTTTTTTTTTTTTTb', '.bbbbbbbbbbbbbb.']),
+  barrel: spr(['.kkkkkkkk.', 'kYYYYYYYYk', 'kyyyyyyyyk', 'kOOOOOOOOk', 'kyykyykyyk', 'kykkyykkyk', 'kyyykkyyyk', 'kyyykkyyyk', 'kyykkkkyyk', 'kOOOOOOOOk', 'kyyyyyyyyk', '.kkkkkkkk.']),
+  duck: spr(['..yyy........', '.yyyyy.......', 'ooykyy.......', 'Ooyyyy.......', '..yyy.....yy.', '.yyyyyyyyyyy.', 'yyyyyyyyyyyyy', 'yyyyOOOOyyyyy', '.yyyyyyyyyyy.', '..yyyyyyyyy..']),
+  cart: spr(['RR..........', '.R..........', '..gggggggggg', '..g.G.g.G.gg', '..gggggggggg', '..g.G.g.G.g.', '...ggggggggg', '...g.G.g.g..', '....gggggg..', '....k....k..']),
+  hippo: spr(['..dd........dd..', '.dmmd......dmmd.', '..dmmmmmmmmmmd..', '.dmmmmmmmmmmmmd.', '.dmmkwmmmmwkmmd.', '.dmmmmmmmmmmmmd.', 'dmmmmmmmmmmmmmmd', 'dmmmmmmmmmmmmmmd', 'dmmmmmmmmmmmmmmd', 'dmmkkmmmmmmkkmmd', 'dmmmmmmmmmmmmmmd', '.dmmmmmmmmmmmmd.', '..dddddddddddd..']),
+  hippoOpen: spr(['..dd........dd..', '.dmmd......dmmd.', '..dmmmmmmmmmmd..', '.dmmmmmmmmmmmmd.', '.dmmkwmmmmwkmmd.', '.dmmmmmmmmmmmmd.', 'dmmmmmmmmmmmmmmd', 'dwppppppppppppwd', 'dppppppppppppppd', 'dwppppppppppppwd', 'dmmmmmmmmmmmmmmd', '.dmmkkmmmmkkmmd.', '..dddddddddddd..']),
+  hippoUnder: spr(['..dd........dd..', '.dmmd......dmmd.', '..dmmmmmmmmmmd..', '.dmmkwmmmmwkmmd.']),
+  fish: spr(['U..UUU..', 'UUUUUUkU', 'UUUUUUUw', 'UUrrrrww', 'r..rrr..']),
+  croc: spr(['........NN....NN........', '.........N.....N..wk....', '....NNnnnnnnnnnnnNNNNNw.', 'NNNNnnnNnnnNnnnnnnnnnnNN', '..NNnnnNnnnNnnnnnnnnnnNk', '....NNnnnnnnnnnnnNNNNNw.', '.........N.....N..wk....', '........NN....NN........']),
+  crocOpen: spr(['........NN....NN........', '.........N.....N..wk....', '....NNnnnnnnnnnnnNNNNNNw', 'NNNNnnnNnnnNnnnnnNpppp..', '..NNnnnNnnnNnnnnnNpppp..', '....NNnnnnnnnnnnnNNNNNNw', '.........N.....N..wk....', '........NN....NN........']),
+  life: spr(['.RRRRRRR.', 'RrTTTTTrR', '.RRRRRRR.']),
+  flag: spr(['b.....', 'brrrr.', 'brrrrr', 'brrrr.', 'b.....', 'b.....', 'b.....']),
+};
+SP.fishL = flip(SP.fish); SP.crocL = flip(SP.croc); SP.crocOpenL = flip(SP.crocOpen); SP.duckR = flip(SP.duck);
+
+// ---- Levels en objecten
+const INTRO = { rock: 1, log: 2, croc: 3, barrel: 4, piranha: 5, duck: 6, cart: 7, hippo: 8, whirl: 9, rapids: 10 };
+const NEWNAME = { rock: 'STENEN', log: 'BOOMSTAMMEN', croc: 'KROKODIL', barrel: 'RADIOACTIEF VAT', piranha: "PIRANHA'S", duck: 'REUZE-BADEEND', cart: 'WINKELWAGENTJE', hippo: 'NIJLPAARD', whirl: 'DRAAIKOLK', rapids: 'STROOMVERSNELLING' };
+const NEWTIP = { rock: 'STUUR ER OMHEEN!', log: 'DRIJFT MET DE STROOM MEE', croc: 'ZWEMT HEEN EN WEER', barrel: 'NIET AANRAKEN...', piranha: 'SPRINGEN ALLE KANTEN OP', duck: 'PIEP!', cart: 'WIE GOOIT DIE NOU IN DE RIVIER?', hippo: 'ALLEEN GEVAARLIJK ALS HIJ BOVEN IS', whirl: 'TREKT JE NAAR HET MIDDEN', rapids: 'WILD WATER: JE KANO SCHUDT' };
+const DEATH = { rock: 'BONK! RECHT OP EEN STEEN.', log: 'KRAK! DIE BOOMSTAM WAS STERKER.', croc: 'HAP! DE KROKODIL HAD OOK HONGER.', barrel: 'OEPS! NU GLOEIEN JULLIE IN HET DONKER.', piranha: "AU! PIRANHA'S IN JE BROEK.", duck: 'PIEP! VERSLAGEN DOOR EEN BADEEND.', cart: 'KLANG! EEN WINKELKARRETJE?!', hippo: 'BLUB! HET NIJLPAARD WAS NIET BLIJ.', whirl: 'WOESJ! RONDJE DRAAIKOLK.' };
+const BREAD = { bun: { v: 10, sp: 'bun', name: 'BROODJE' }, crois: { v: 15, sp: 'crois', name: 'CROISSANT' }, kren: { v: 20, sp: 'kren', name: 'KRENTENBOL' }, bag: { v: 25, sp: 'bag', name: 'STOKBROOD' } };
+const FLOATS = { log: 1, barrel: 1, duck: 1 };
+
+let lv = 1, counter = false, riv = null, zones = [], objs = [], breads = [], breadTotal = 0, breadGot = 0, baseFlow = 1, paddle = 4;
+
+const cxAt = (Y) => 128 + riv.a1 * Math.sin(Y / riv.k1 + riv.p1) + riv.a2 * Math.sin(Y / riv.k2 + riv.p2);
+const widthAt = (Y) => riv.w + 9 * Math.sin(Y / riv.wk + riv.wp);
+const slopeAt = (Y) => (cxAt(Y + 1) - cxAt(Y - 1)) / 2;
+const cliffAt = (Y, side) => side ? 22 + 10 * Math.sin(Y / 83 + riv.c3) + 7 * Math.sin(Y / 29 + riv.c4) : 22 + 10 * Math.sin(Y / 79 + riv.c1) + 7 * Math.sin(Y / 31 + riv.c2);
+function rapidsAt(m) { let r = 0; for (const z of zones) r = Math.max(r, clamp(Math.min(m - z.s, z.e - m) / 6, 0, 1)); return r; }
+function flowAt(m) {
+  if (counter) return baseFlow * (1 + 0.15 * Math.sin(m / 31 + riv.fp));
+  const varr = lv <= 2 ? 0.15 : 0.35;
+  return Math.max(0.4, baseFlow * (1 + varr * Math.sin(m / 29 + riv.fp) * (0.6 + 0.4 * Math.sin(m / 71)))) + 3.5 * rapidsAt(m);
+}
+
+function makeObj(tp, R) {
+  const o = { tp, x: 0, wy: 0, ph: R() * 6.28, id: (R() * 1e6) | 0, active: false, vx: 0 };
+  if (tp === 'rock') { o.v = (R() * 4) | 0; o.r = [4, 5, 6, 8][o.v]; o.hw = o.r; }
+  else if (tp === 'log') { o.v = (R() * 3) | 0; o.hw = [14, 18, 22][o.v]; o.vx = (R() - 0.5) * 6; }
+  else if (tp === 'croc') { o.hw = 12; o.dir = R() < 0.5 ? -1 : 1; o.sp = 14 + Math.min(lv, 12) * 1.5; }
+  else if (tp === 'barrel') { o.hw = 5; o.vx = (R() - 0.5) * 8; }
+  else if (tp === 'piranha') { o.hw = 22; o.amp = 16; o.fish = [{}, {}, {}]; }
+  else if (tp === 'duck') { o.hw = 7; o.dir = R() < 0.5 ? -1 : 1; o.vx = o.dir * 4; }
+  else if (tp === 'cart') { o.hw = 7; }
+  else if (tp === 'hippo') { o.hw = 9; }
+  else if (tp === 'whirl') { o.hw = 26; o.dir = R() < 0.5 ? -1 : 1; }
+  return o;
+}
+
+function setupLevel(L) {
+  lv = L; HS = (L * 9973) | 0;
+  const R = mulberry32(1234 + L * 7919);
+  counter = L > 10 && L % 4 === 0;
+  const rw = clamp(142 - (Math.min(L, 12) - 1) * 4, 100, 142);
+  const amp = 128 - rw / 2 - 32;
+  riv = { w: rw, a1: amp * 0.62, k1: 140 + R() * 80, p1: R() * 6.28, a2: amp * 0.38, k2: 60 + R() * 30, p2: R() * 6.28,
+    wk: 70 + R() * 40, wp: R() * 6.28, c1: R() * 6.28, c2: R() * 6.28, c3: R() * 6.28, c4: R() * 6.28, fp: R() * 6.28 };
+  paddle = counter ? 6 : 4;
+  baseFlow = counter ? -1.5 : L <= 10 ? 1.2 + 0.5 * (L - 1) : 5.7 + 0.7 * (L - 10);
+  zones = [];
+  if (L >= 10 && !counter) {
+    const n = Math.min(4, 1 + Math.floor((L - 10) / 2));
+    for (let i = 0; i < n; i++) { const s = 70 + (i + R() * 0.5) * (380 / n); zones.push({ s, e: s + 28 + R() * 18 }); }
+  }
+  // obstakels in rijen, met altijd een doorgang
+  const avail = Object.keys(INTRO).filter((tp) => INTRO[tp] <= L && tp !== 'rapids');
+  const wts = avail.map((tp) => (counter ? (tp === 'log' ? 6 : tp === 'rock' ? 2 : 1) : INTRO[tp] === L ? 4 : tp === 'rock' ? 3 : tp === 'whirl' ? 0.7 : 1.5));
+  const wsum = wts.reduce((a, b) => a + b, 0);
+  const pick = () => { let r = R() * wsum; for (let i = 0; i < avail.length; i++) { r -= wts[i]; if (r <= 0) return avail[i]; } return 'rock'; };
+  objs = [];
+  let m = 30;
+  while (m < LEN - 12) {
+    const Y = m * PXM, cx = cxAt(Y), w = widthAt(Y), lo = cx - w / 2 + 8, hi = cx + w / 2 - 8;
+    const ri = rapidsAt(m);
+    let n = 1 + (R() < Math.min(0.55, 0.05 * L) ? 1 : 0) + (L >= 7 && R() < 0.2 ? 1 : 0);
+    if (ri > 0.2) n = 2 + (R() < 0.5 ? 1 : 0);
+    const placed = [];
+    for (let k = 0; k < n; k++) {
+      const tp = ri > 0.2 ? 'rock' : pick();
+      if (tp === 'whirl' && k > 0) continue;
+      const o = makeObj(tp, R);
+      for (let a = 0; a < 12; a++) {
+        const x = lo + o.hw + R() * (hi - lo - 2 * o.hw);
+        if (placed.every((p) => Math.abs(p.x - x) >= p.hw + o.hw + 26)) { o.x = x; o.wy = m + (R() - 0.5) * 1.5; placed.push(o); objs.push(o); break; }
+      }
+      if (tp === 'whirl') break;
+    }
+    m += Math.max(4.5, 13 - 0.9 * Math.min(L, 12)) * (0.8 + R() * 0.6) * (counter ? 1.1 : 1);
+  }
+  // lunch
+  const bt = ['bun', 'crois'].concat(L >= 2 ? ['bag'] : [], L >= 3 ? ['kren'] : []);
+  const bw = { bun: 5, crois: 3, bag: 2, kren: 2 };
+  const bsum = bt.reduce((a, t) => a + bw[t], 0);
+  breads = [];
+  m = 16;
+  while (m < LEN - 6) {
+    m += 3.2 + R() * 4.5;
+    const Y = m * PXM, cx = cxAt(Y), w = widthAt(Y), lo = cx - w / 2 + 7, hi = cx + w / 2 - 7;
+    for (let a = 0; a < 6; a++) {
+      const x = lo + R() * (hi - lo);
+      if (objs.every((o) => Math.abs(o.wy - m) > 3 || Math.abs(o.x - x) > o.hw + 10)) {
+        let r = R() * bsum, tp = 'bun'; for (const t of bt) { r -= bw[t]; if (r <= 0) { tp = t; break; } }
+        breads.push({ tp, x, wy: m, ph: R() * 6.28, active: false });
+        break;
+      }
+    }
+  }
+  breadTotal = breads.length; breadGot = 0;
+}
+
+// ---- Toestand
+let state = 'title', t = 0, stT = 0, score = 0, levelStartScore = 0, lives = 3, best = PF.store.get('best', 0), deathMsg = '', killer = '';
+let camPx = 0, waterPhase = 0, foamPhase = 0, wakeT = 0, scoreSent = false, tops = [], usedTouch = false, quacked = new Set();
+const c = { x: 128, wy: 0, th: 0, om: 0, boost: 0, sSide: 1, sT: 9, queued: 0, fSide: 1, fPh: 0 };
+let parts = [], pops = [];
+const held = { '-1': new Set(), '1': new Set() };
+PF.topscores((l) => { tops = l || []; });
+
+function resetCanoe() {
+  Object.assign(c, { x: cxAt(0), wy: 0, th: 0, om: 0, boost: 0, sSide: 1, sT: 9, queued: 0, fSide: 1, fPh: 0 });
+  parts = []; pops = []; quacked = new Set();
+}
+function toTitle() { setupLevel(1); objs = []; breads = []; resetCanoe(); state = 'title'; stT = 0; }
+function startGame() { score = 0; levelStartScore = 0; lives = 3; scoreSent = false; beginLevel(1); }
+function beginLevel(L) { setupLevel(L); resetCanoe(); levelStartScore = score; state = 'play'; stT = 0; }
+
+// ---- Geluid
+let actx = null, master = null, muted = PF.store.get('muted', false), noiseBuf = null;
+function audio() {
+  if (actx) { if (actx.state === 'suspended' && !PF.paused) actx.resume(); return; }
+  try {
+    actx = new (window.AudioContext || window.webkitAudioContext)();
+    master = actx.createGain(); master.gain.value = muted ? 0 : 0.3; master.connect(actx.destination);
+    const n = actx.sampleRate * 0.6; noiseBuf = actx.createBuffer(1, n, actx.sampleRate);
+    const d = noiseBuf.getChannelData(0); for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1;
+  } catch (e) { actx = null; }
+}
+function tone(f, dur, type = 'square', vol = 0.15, f2 = 0, delay = 0) {
+  if (!actx || muted) return;
+  const s = actx.currentTime + delay, o = actx.createOscillator(), g = actx.createGain();
+  o.type = type; o.frequency.setValueAtTime(f, s); if (f2) o.frequency.exponentialRampToValueAtTime(f2, s + dur);
+  g.gain.setValueAtTime(vol, s); g.gain.exponentialRampToValueAtTime(0.001, s + dur);
+  o.connect(g); g.connect(master); o.start(s); o.stop(s + dur + 0.02);
+}
+function noise(dur, vol, freq, delay = 0) {
+  if (!actx || muted || !noiseBuf) return;
+  const s = actx.currentTime + delay, src = actx.createBufferSource(), f = actx.createBiquadFilter(), g = actx.createGain();
+  src.buffer = noiseBuf; f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = 1.2;
+  g.gain.setValueAtTime(vol, s); g.gain.exponentialRampToValueAtTime(0.001, s + dur);
+  src.connect(f); f.connect(g); g.connect(master); src.start(s, Math.random() * 0.2); src.stop(s + dur + 0.02);
+}
+const SFX = {
+  stroke: () => noise(0.16, 0.35, 900 + Math.random() * 300),
+  pick: () => { tone(660, 0.07, 'square', 0.12, 990); tone(1320, 0.08, 'square', 0.1, 0, 0.07); },
+  bump: () => { tone(120, 0.12, 'square', 0.18, 70); noise(0.08, 0.2, 400); },
+  sink: () => { tone(440, 0.9, 'triangle', 0.25, 70); noise(0.5, 0.4, 600); noise(0.6, 0.3, 300, 0.4); },
+  quack: () => { tone(560, 0.09, 'sawtooth', 0.12, 380); tone(560, 0.11, 'sawtooth', 0.12, 360, 0.13); },
+  level: () => [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.14, 'square', 0.12, 0, i * 0.11)),
+  over: () => [392, 330, 262, 196].forEach((f, i) => tone(f, 0.25, 'triangle', 0.2, 0, i * 0.18)),
+  start: () => { tone(392, 0.1, 'square', 0.12); tone(784, 0.15, 'square', 0.12, 0, 0.1); },
+};
+function toggleMute() { muted = !muted; PF.store.set('muted', muted); if (master) master.gain.value = muted ? 0 : 0.3; }
+PF.onPause(() => { if (actx) actx.suspend(); });
+PF.onResume(() => { if (actx) actx.resume(); });
+
+// ---- Invoer
+// side: -1 = links peddelen (neus naar rechts), 1 = rechts peddelen (neus naar links)
+const KEYSIDE = { ArrowLeft: -1, ShiftLeft: -1, KeyA: -1, ArrowRight: 1, ShiftRight: 1, KeyD: 1 };
+function stroke(side) {
+  if (c.sT < 0.12) { c.queued = side; return; }
+  c.sSide = side; c.sT = 0; c.queued = 0;
+  SFX.stroke();
+  const p = canoeLocalToWorld(side * 7, 3);
+  for (let i = 0; i < 4; i++) parts.push({ x: p.x + (Math.random() - 0.5) * 3, Y: p.Y, vx: side * (8 + Math.random() * 14), vy: (Math.random() - 0.5) * 16, life: 0.35, max: 0.35, c1: C32.w, c2: C32.i });
+}
+function press(side) {
+  audio();
+  if (state === 'title') { startGame(); SFX.start(); return; }
+  if (state === 'over') { if (stT > 1.2) toTitle(); return; }
+  if (state === 'done') { if (stT > 1) { beginLevel(lv + 1); } return; }
+  if (state === 'play' && side) stroke(side);
+}
+addEventListener('keydown', (e) => {
+  if (e.code === 'KeyM') { audio(); toggleMute(); return; }
+  if (e.code === 'Escape') { PF.back(); return; }
+  const side = KEYSIDE[e.code];
+  if (side || e.code === 'Space' || e.code === 'Enter') e.preventDefault();
+  if (e.repeat) return;
+  usedTouch = false;
+  if (side) { held[side].add(e.code); press(side); }
+  else if (e.code === 'Space' || e.code === 'Enter') press(0);
+});
+addEventListener('keyup', (e) => { const side = KEYSIDE[e.code]; if (side) held[side].delete(e.code); });
+const toCanvas = (e) => { const r = cv.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width * W, y: (e.clientY - r.top) / r.height * H }; };
+addEventListener('pointerdown', (e) => {
+  const p = toCanvas(e);
+  if (e.pointerType === 'touch') usedTouch = true;
+  if (p.x >= 236 && p.y <= 16) { audio(); toggleMute(); return; }
+  const side = p.x < W / 2 ? -1 : 1;
+  if (state === 'play') held[side].add('p' + e.pointerId);
+  press(side);
+});
+const release = (e) => { held[-1].delete('p' + e.pointerId); held[1].delete('p' + e.pointerId); };
+addEventListener('pointerup', release); addEventListener('pointercancel', release);
+addEventListener('blur', () => { held[-1].clear(); held[1].clear(); });
+
+// ---- Kano
+const STROKE = 0.3, YAW = 0.85, DAMP = 3.6, LAT = 2.6;
+function canoeLocalToWorld(lx, ly) {
+  const co = Math.cos(c.th), si = Math.sin(c.th);
+  const ox = lx * co - ly * si, oy = lx * si + ly * co; // scherm-offset
+  return { x: c.x + ox, Y: c.wy * PXM - oy };
+}
+function canoeCircles() {
+  const si = Math.sin(c.th), co = Math.cos(c.th);
+  return [-9, 0, 9].map((d) => ({ x: c.x + d * si, y: CY - d * co }));
+}
+
+function updateCanoe(dt, steer) {
+  const f = flowAt(c.wy), Y = c.wy * PXM, ri = rapidsAt(c.wy);
+  if (steer) {
+    for (const side of [-1, 1]) {
+      if (held[side].size && c.sT >= 0.42 && !c.queued) {
+        const both = held[-1].size && held[1].size;
+        stroke(both ? -c.sSide : side);
+      }
+    }
+  }
+  c.sT += dt;
+  if (c.sT < STROKE) { c.om += -c.sSide * (YAW / STROKE) * dt; c.boost += (0.45 / STROKE) * dt; }
+  else if (c.queued) { const q = c.queued; c.queued = 0; c.sT = 1; stroke(q); }
+  // voorste roeier: peddelt om en om, geeft een klein beetje draai
+  c.fPh += dt / 0.7;
+  if (c.fPh >= 1) {
+    c.fPh -= 1; c.fSide = -c.fSide;
+    const p = canoeLocalToWorld(c.fSide * 7, -10);
+    for (let i = 0; i < 2; i++) parts.push({ x: p.x, Y: p.Y, vx: c.fSide * (6 + Math.random() * 8), vy: (Math.random() - 0.5) * 10, life: 0.25, max: 0.25, c1: C32.w, c2: C32.i });
+  }
+  if (c.fPh < 0.65) c.om += -c.fSide * 0.35 * dt;
+  // wild water schudt
+  if (ri > 0) c.om += (Math.sin(t * 7.3) + Math.sin(t * 3.1 + 1) * 0.8) * ri * 2.2 * dt;
+  c.boost = Math.min(3, c.boost * Math.exp(-0.8 * dt));
+  c.om *= Math.exp(-DAMP * dt);
+  c.th += c.om * dt;
+  const lim = 1.4;
+  if (c.th > lim) { c.th = lim; c.om = Math.min(0, c.om); } else if (c.th < -lim) { c.th = -lim; c.om = Math.max(0, c.om); }
+  const s = paddle + c.boost;
+  c.wy += (s * Math.cos(c.th) + f) * dt;
+  c.x += (s * Math.sin(c.th) * PXM * LAT + f * PXM * slopeAt(Y)) * dt;
+  // oevers: stoten, niet zinken
+  let bumped = 0;
+  for (const p of canoeCircles()) {
+    const Yp = camPx + CY - p.y, cx = cxAt(Yp), w = widthAt(Yp);
+    if (p.x < cx - w / 2 + 3) { c.x += cx - w / 2 + 3 - p.x; bumped = -1; }
+    else if (p.x > cx + w / 2 - 3) { c.x -= p.x - (cx + w / 2 - 3); bumped = 1; }
+  }
+  if (bumped) {
+    c.th *= 0.6; c.om = bumped * -0.3; c.boost = 0;
+    if (c.bumpT === undefined || t - c.bumpT > 0.4) { SFX.bump(); c.bumpT = t; }
+  }
+  // kielzog
+  wakeT += dt;
+  if (wakeT > 0.07) {
+    wakeT = 0;
+    for (const sd of [-1, 1]) { const p = canoeLocalToWorld(sd * 3, 12); parts.push({ x: p.x, Y: p.Y, vx: sd * 4, vy: f * PXM, life: 0.7, max: 0.7, c1: C32.i, c2: C32.u, wake: 1 }); }
+  }
+}
+
+// ---- Objecten bijwerken
+function objCircles(o) {
+  const sy = CY - (o.wy * PXM - camPx), x = o.x;
+  switch (o.tp) {
+    case 'rock': return [[x, sy, o.r - 1]];
+    case 'log': { const a = []; for (let k = -o.hw + 3; k <= o.hw - 3; k += 5) a.push([x + k, sy, 3]); return a; }
+    case 'croc': return [[x - 9, sy, 2], [x - 3, sy, 3], [x + 3, sy, 3], [x + 9, sy, 3]];
+    case 'barrel': return [[x, sy, 4]];
+    case 'duck': return [[x, sy + 1, 5]];
+    case 'cart': return [[x, sy + 1, 5]];
+    case 'hippo': return hippoPhase(o) >= 2.6 ? [[x, sy, 7]] : [];
+    case 'piranha': return o.fish.map((f) => [f.x, sy + f.y, 2.5]);
+    default: return [];
+  }
+}
+const hippoPhase = (o) => (t + o.ph) % 5;
+
+function updateObjects(dt, collide) {
+  for (const o of objs) {
+    const ahead = o.wy - c.wy;
+    if (!o.active) { if (ahead < 27) o.active = true; else continue; }
+    if (ahead < -10) { o.dead = true; continue; }
+    const Y = o.wy * PXM, cx = cxAt(Y), w = widthAt(Y), lo = cx - w / 2 + o.hw, hi = cx + w / 2 - o.hw;
+    if (FLOATS[o.tp]) {
+      const f = flowAt(o.wy);
+      o.wy += f * dt * (counter && o.tp === 'log' ? 1.2 : 1);
+      o.x += (f * PXM * slopeAt(Y) + o.vx) * dt;
+    } else if (o.tp === 'croc') {
+      o.x += o.dir * o.sp * dt;
+      if (o.x < lo) o.dir = 1; else if (o.x > hi) o.dir = -1;
+    } else if (o.tp === 'piranha') {
+      o.fish.forEach((f, i) => { const a = t * 1.7 + i * 2.1 + o.ph; f.x = o.x + Math.sin(a) * o.amp; f.y = (i - 1) * 7; f.dir = Math.cos(a) >= 0 ? 1 : -1; f.j = Math.max(0, Math.sin(t * 3.2 + i * 1.9 + o.ph)) * 7; });
+    }
+    if (o.tp !== 'croc' && o.tp !== 'piranha') o.x = clamp(o.x, Math.min(lo, hi), Math.max(lo, hi));
+    if (o.tp === 'duck' && !quacked.has(o) && Math.abs(ahead) < 6 && Math.abs(o.x - c.x) < 40) { quacked.add(o); SFX.quack(); }
+  }
+  objs = objs.filter((o) => !o.dead);
+  if (!collide) return;
+  const cc = canoeCircles();
+  for (const o of objs) {
+    if (!o.active) continue;
+    if (o.tp === 'whirl') {
+      const sy = CY - (o.wy * PXM - camPx), dx = o.x - c.x, dy = sy - CY, d = Math.hypot(dx, dy);
+      if (d < 26) {
+        const k = 1 - d / 26, ux = dx / (d || 1), uy = dy / (d || 1);
+        c.x += (ux * 34 * k - uy * o.dir * 20 * k) * dt;
+        c.wy += (-uy * 34 * k - ux * o.dir * 20 * k) / PXM * dt;
+        c.om += o.dir * 2.2 * k * dt;
+        if (d < 5) return sink('whirl');
+      }
+      continue;
+    }
+    for (const [ox, oy, r] of objCircles(o)) {
+      for (const p of cc) if ((p.x - ox) ** 2 + (p.y - oy) ** 2 < (r + 3) ** 2) return sink(o.tp);
+    }
+  }
+}
+
+function updateBreads(dt, collect) {
+  const cc = canoeCircles();
+  for (const b of breads) {
+    const ahead = b.wy - c.wy;
+    if (!b.active) { if (ahead < 27) b.active = true; else continue; }
+    if (ahead < -10) { b.dead = true; continue; }
+    const f = flowAt(b.wy), Y = b.wy * PXM;
+    b.wy += f * dt; b.x += f * PXM * slopeAt(Y) * dt;
+    const cx = cxAt(Y), w = widthAt(Y); b.x = clamp(b.x, cx - w / 2 + 5, cx + w / 2 - 5);
+    if (!collect) continue;
+    const sy = CY - (Y - camPx);
+    for (const p of cc) {
+      if ((p.x - b.x) ** 2 + (p.y - sy) ** 2 < 81) {
+        b.dead = true; breadGot++;
+        const pts = BREAD[b.tp].v * lv; score += pts; SFX.pick();
+        pops.push({ s: '+' + pts, x: b.x, Y, life: 1 });
+        for (let i = 0; i < 5; i++) parts.push({ x: b.x, Y, vx: (Math.random() - 0.5) * 30, vy: Math.random() * 25, life: 0.4, max: 0.4, c1: C32.y, c2: C32.T });
+        break;
+      }
+    }
+  }
+  breads = breads.filter((b) => !b.dead);
+}
+
+function sink(tp) {
+  state = 'sink'; stT = 0; killer = tp; deathMsg = DEATH[tp] || 'PLONS!';
+  SFX.sink();
+  for (let i = 0; i < 14; i++) parts.push({ x: c.x + (Math.random() - 0.5) * 12, Y: c.wy * PXM + (Math.random() - 0.5) * 20, vx: (Math.random() - 0.5) * 40, vy: (Math.random() - 0.5) * 40, life: 0.6, max: 0.6, c1: C32.w, c2: C32.i });
+}
+
+function updateParts(dt) {
+  for (const p of parts) { p.x += p.vx * dt; p.Y += p.vy * dt; p.life -= dt; if (p.wake) p.vx *= 0.96; }
+  parts = parts.filter((p) => p.life > 0);
+  for (const p of pops) { p.Y += 14 * dt; p.life -= dt; }
+  pops = pops.filter((p) => p.life > 0);
+}
+
+// ---- Hoofdloop
+let demoWy = 0;
+function update(dt) {
+  t += dt; stT += dt;
+  if (state === 'title') {
+    demoWy += 4 * dt;
+    camPx = Math.round(demoWy * PXM);
+    waterPhase += 1.2 * PXM * dt;
+    c.wy = demoWy; c.x = cxAt(demoWy * PXM); c.th = 0; c.fPh = (c.fPh + dt / 0.7) % 1; if (c.fPh < dt / 0.7) c.fSide = -c.fSide;
+    return;
+  }
+  const f = flowAt(c.wy);
+  waterPhase += f * PXM * dt;
+  foamPhase += (Math.abs(f) + 3) * PXM * 1.3 * dt;
+  if (state === 'play') {
+    updateCanoe(dt, true);
+    camPx = Math.round(c.wy * PXM);
+    updateObjects(dt, true);
+    if (state === 'play') updateBreads(dt, true);
+    if (c.wy >= LEN && state === 'play') {
+      state = 'done'; stT = 0; SFX.level();
+      if (score > best) { best = score; PF.store.set('best', best); }
+    }
+  } else if (state === 'done') {
+    updateCanoe(dt, false);
+    camPx = Math.round(c.wy * PXM);
+    updateObjects(dt, false); updateBreads(dt, false);
+    if (stT > 4) beginLevel(lv + 1);
+  } else if (state === 'sink') {
+    c.wy += f * dt * 0.5; c.th += 2.5 * dt;
+    camPx = Math.round(c.wy * PXM);
+    updateObjects(dt, false); updateBreads(dt, false);
+    if (Math.random() < 0.3) parts.push({ x: c.x + (Math.random() - 0.5) * 10, Y: c.wy * PXM + (Math.random() - 0.5) * 10, vx: 0, vy: 8, life: 0.5, max: 0.5, c1: C32.w, c2: C32.i });
+    if (stT > 2.2) {
+      lives--;
+      if (lives > 0) { score = levelStartScore; beginLevel(lv); }
+      else {
+        state = 'over'; stT = 0; SFX.over();
+        if (score > best) { best = score; PF.store.set('best', best); }
+        if (!scoreSent) { scoreSent = true; PF.score(Math.floor(score)); }
+      }
+    }
+  }
+  updateParts(dt);
+}
+
+// ---- Tekenen
+const bg = ctx.createImageData(W, H), buf = new Uint32Array(bg.data.buffer);
+const cU = C32.U, cv_ = C32.v, cu = C32.u, ci = C32.i, cw = C32.w, ck = C32.k, cB = C32.B, cc_ = C32.c, cg = C32.g, cG = C32.G, ch = C32.h, cn = C32.n, ce = C32.e, cD = C32.D;
+function renderBG() {
+  const finY = LEN * PXM;
+  for (let sy = 0; sy < H; sy++) {
+    const Y = camPx + CY - sy;
+    const cx = cxAt(Y), w = widthAt(Y), L = Math.round(cx - w / 2), R = Math.round(cx + w / 2);
+    const cl = Math.min(cliffAt(Y, 0), L - 18) | 0, cr = W - (Math.min(cliffAt(Y, 1), W - R - 18) | 0);
+    const ri = rapidsAt(Y / PXM);
+    const rr = Math.floor(Y - waterPhase);
+    let rx = -99, rl = 0;
+    if (h2(rr, 3) < 0.22) { rx = cx + (h2(rr, 5) - 0.5) * w * 0.8; rl = 2 + ((h2(rr, 6) * 4) | 0); }
+    const fin = state !== 'title' && Math.abs(Y - finY) < 2;
+    const fr = Math.floor(Y - foamPhase);
+    const base = sy * W;
+    for (let x = 0; x < W; x++) {
+      let col;
+      if (x >= L && x < R) {
+        const d = Math.min(x - L, R - 1 - x);
+        col = d < 2 ? cu : d < 9 ? cv_ : cU;
+        if (d >= 6 && d < 11 && h2(x >> 1, Y >> 1) < 0.25) col = d < 9 ? cU : cv_;
+        if (Math.abs(x - rx) <= rl / 2) col = ci;
+        if (ri > 0) {
+          const n = h2(x >> 1, fr >> 1);
+          if (n < ri * 0.28) col = cw; else if (n < ri * 0.5) col = ci;
+          if (ri > 0.4 && ((((fr + ((Math.abs(x - cx) * 0.5) | 0)) % 12) + 12) % 12) < 1) col = cw;
+        }
+        if (fin) col = ((x >> 2) + (Y >> 1)) & 1 ? cw : ck;
+      } else if (x >= L - 3 && x < R + 3) {
+        col = x === L - 1 || x === R ? cB : cc_;
+      } else if (x < cl || x >= cr) {
+        const dd = x < cl ? cl - x : x - cr + 1, n = h2(x >> 1, Y >> 1);
+        if (dd > 9 + h2(x >> 2, Y >> 2) * 9) col = n < 0.3 ? ch : cw;
+        else col = n < 0.1 ? ck : n < 0.5 ? cg : cG;
+      } else {
+        col = h2(x >> 1, Y >> 1) < 0.35 ? ce : cn;
+        if ((x >= cl && x < cl + 2) || (x < cr && x >= cr - 2)) col = cD;
+      }
+      buf[base + x] = col;
+    }
+  }
+  ctx.putImageData(bg, 0, 0);
+}
+
+function drawTrees() {
+  const T = 11, top = camPx + CY + 14, bot = camPx + CY - H - 14;
+  for (let tr = Math.floor(top / T); tr >= Math.floor(bot / T); tr--) {
+    for (let col = 0; col < 24; col++) {
+      if (h2(col * 3 + 1, tr) > 0.6) continue;
+      const x = col * 11 + ((h2(col, tr * 7) * 8) | 0), Y = tr * T + ((h2(col * 5, tr) * 8) | 0);
+      const cx = cxAt(Y), w = widthAt(Y), lb = cx - w / 2, rb = cx + w / 2;
+      const cl = Math.min(cliffAt(Y, 0), lb - 18), cr = W - Math.min(cliffAt(Y, 1), W - rb - 18);
+      const okL = x + 6 < lb - 4 && x - 5 > cl + 1, okR = x - 6 > rb + 4 && x + 6 < cr - 1;
+      if (!okL && !okR) continue;
+      const k = h2(col, tr * 3), sy = CY - (Y - camPx);
+      let s;
+      if (k < 0.4) s = SP.pine; else if (k < 0.75) s = SP.trees[(h2(col, tr) * 3) | 0]; else if (k < 0.87) s = SP.bush; else if (k < 0.94) s = SP.boulder;
+      if (s) ctx.drawImage(s, x - (s.width >> 1), sy - s.height + 2);
+      else { ctx.fillStyle = k < 0.97 ? PAL.y : PAL.p; ctx.fillRect(x, sy, 1, 1); ctx.fillRect(x + 2, sy + 1, 1, 1); ctx.fillStyle = PAL.w; ctx.fillRect(x + 1, sy - 2, 1, 1); }
+    }
+  }
+}
+
+function px(x, y, col) { ctx.fillStyle = col; ctx.fillRect(Math.round(x), Math.round(y), 1, 1); }
+function drawSpr(s, x, y) { ctx.drawImage(s, Math.round(x - s.width / 2), Math.round(y - s.height / 2)); }
+
+function drawObjects() {
+  const tq = Math.floor(t * 6);
+  for (const o of objs) {
+    const sy = CY - (o.wy * PXM - camPx);
+    if (sy < -30 || sy > H + 30) continue;
+    const x = o.x;
+    switch (o.tp) {
+      case 'rock':
+        drawSpr(SP.rocks[o.v], x, sy);
+        for (let k = 0; k < 10; k++) if (h2(k + o.id, tq) < 0.45) { const a = k * 0.628 + tq * 0.2; px(x + Math.cos(a) * (o.r + 1.5), sy + Math.sin(a) * (o.r * 0.78 + 1.5), k & 1 ? PAL.w : PAL.i); }
+        break;
+      case 'log': drawSpr(SP.logs[o.v], x, sy); px(x - o.hw - 1, sy + (tq & 1), PAL.i); px(x + o.hw + 1, sy - (tq & 1), PAL.i); break;
+      case 'croc': {
+        const open = Math.abs(sy - CY) < 50 && (Math.floor(t * 3) & 1);
+        drawSpr(o.dir > 0 ? (open ? SP.crocOpen : SP.croc) : (open ? SP.crocOpenL : SP.crocL), x, sy);
+        px(x - o.dir * 14, sy + ((tq >> 1) & 1), PAL.i);
+        break;
+      }
+      case 'barrel': {
+        const bob = Math.round(Math.sin(t * 3 + o.ph));
+        drawSpr(SP.barrel, x, sy + bob);
+        for (let k = 0; k < 6; k++) if (h2(k + o.id, tq) < 0.5) px(x + (h2(k, tq + o.id) - 0.5) * 16, sy + (h2(k + 9, tq) - 0.5) * 18, PAL.l);
+        break;
+      }
+      case 'piranha':
+        for (const f of o.fish) {
+          ctx.fillStyle = PAL.U; ctx.fillRect(Math.round(f.x - 3), Math.round(sy + f.y + 2), 6, 1);
+          drawSpr(f.dir > 0 ? SP.fish : SP.fishL, f.x, sy + f.y - f.j);
+          if (f.j < 1) { px(f.x - 4, sy + f.y + 1, PAL.w); px(f.x + 4, sy + f.y + 1, PAL.w); }
+        }
+        break;
+      case 'duck': drawSpr(o.dir > 0 ? SP.duckR : SP.duck, x, sy + Math.round(Math.sin(t * 2.5 + o.ph))); ctx.fillStyle = PAL.i; ctx.fillRect(Math.round(x - 7), Math.round(sy + 5), 14, 1); break;
+      case 'cart': drawSpr(SP.cart, x, sy); ctx.fillStyle = PAL.i; ctx.fillRect(Math.round(x - 6), Math.round(sy + 4), 13, 1); break;
+      case 'hippo': {
+        const ph = hippoPhase(o);
+        if (ph < 2.4) { drawSpr(SP.hippoUnder, x, sy - 4); if (h2(o.id, tq) < 0.5) { px(x - 2 + (tq % 5), sy + 3, PAL.w); px(x + 3 - (tq % 3), sy + 1, PAL.i); } }
+        else if (ph < 2.9) { drawSpr(SP.hippo, x, sy); for (let k = 0; k < 8; k++) px(x + Math.cos(k + t * 5) * 10, sy + Math.sin(k + t * 5) * 8, PAL.w); }
+        else drawSpr(Math.floor(t * 2) & 1 ? SP.hippoOpen : SP.hippo, x, sy);
+        break;
+      }
+      case 'whirl':
+        for (let arm = 0; arm < 2; arm++) for (let k = 2; k < 44; k++) {
+          const a = k * 0.32 + arm * Math.PI - t * 4 * o.dir, r = k * 0.55;
+          px(x + Math.cos(a) * r, sy + Math.sin(a) * r * 0.8, k < 10 ? PAL.U : k % 3 ? PAL.i : PAL.w);
+        }
+        ctx.fillStyle = PAL.k; ctx.fillRect(Math.round(x) - 1, Math.round(sy) - 1, 3, 3);
+        break;
+    }
+  }
+}
+
+function drawBreads() {
+  for (const b of breads) {
+    const sy = CY - (b.wy * PXM - camPx);
+    if (sy < -10 || sy > H + 10) continue;
+    const s = SP[BREAD[b.tp].sp], bob = Math.round(Math.sin(t * 3 + b.ph) * 0.8);
+    drawSpr(s, b.x, sy + bob);
+    if ((Math.floor(t * 4 + b.ph) & 3) === 0) px(b.x + s.width / 2, sy - 3 + bob, PAL.w);
+  }
+}
+
+function drawFinish() {
+  const sy = CY - (LEN * PXM - camPx);
+  if (sy < -20 || sy > H + 10) return;
+  const Y = LEN * PXM, cx = cxAt(Y), w = widthAt(Y);
+  ctx.drawImage(SP.flag, Math.round(cx - w / 2 - 6), Math.round(sy - 6));
+  ctx.drawImage(SP.flag, Math.round(cx + w / 2 + 1), Math.round(sy - 6));
+  if (state !== 'title') txt('FINISH', cx, sy - 12, PAL.y, F_TINY, 'center');
+}
+
+// kano: tekenen in een klein raster, dan pixel voor pixel draaien (scherp, zonder wazige randen)
+const CG = 41, CC = 20, cSrc = new Uint32Array(CG * CG);
+const cCv = document.createElement('canvas'); cCv.width = cCv.height = CG;
+const cCx = cCv.getContext('2d'), cImg = cCx.createImageData(CG, CG), cOut = new Uint32Array(cImg.data.buffer);
+const hwAt = (ly) => { const q = (ly + 0.5) / 13; return Math.round(4.6 * Math.pow(Math.max(0, 1 - q * q), 0.6)); };
+function sp(x, y, col) { x = Math.round(x) + CC; y = Math.round(y) + CC; if (x >= 0 && y >= 0 && x < CG && y < CG) cSrc[y * CG + x] = col; }
+function ln(x0, y0, x1, y1, col) { const n = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0), 1); for (let i = 0; i <= n; i++) sp(x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n, col); }
+function blade(x, y, side, col) { for (let j = -1; j <= 1; j++) { sp(x, y + j, col); sp(x + side, y + j, col); } }
+function buildCanoe() {
+  cSrc.fill(0);
+  for (let ly = -13; ly <= 12; ly++) {
+    const hw = hwAt(ly);
+    for (let lx = -hw; lx <= hw; lx++) {
+      const a = Math.abs(lx);
+      sp(lx, ly, a === hw || ly === -13 || ly === 12 ? C32.R : a === hw - 1 ? C32.r : ly === 0 ? C32.B : C32.T);
+    }
+  }
+  // voorste roeier
+  for (let lx = -2; lx <= 2; lx++) for (let ly = -5; ly <= -4; ly++) sp(lx, ly, C32.o);
+  for (let lx = -1; lx <= 1; lx++) for (let ly = -8; ly <= -6; ly++) sp(lx, ly, C32.y);
+  sp(0, -9, C32.O);
+  // achterste roeier (jij)
+  for (let lx = -2; lx <= 2; lx++) for (let ly = 7; ly <= 8; ly++) sp(lx, ly, C32.p);
+  for (let lx = -1; lx <= 1; lx++) for (let ly = 4; ly <= 6; ly++) sp(lx, ly, C32.u);
+  sp(0, 3, C32.U);
+  // voorste peddel
+  const fs = c.fSide;
+  if (c.fPh < 0.65) { const by = -10 + (c.fPh / 0.65) * 8, bx = fs * (hwAt(Math.round(by)) + 2); ln(fs * 2, -5, bx, by, C32.b); blade(bx, by, fs, C32.B); }
+  else { const q = (c.fPh - 0.65) / 0.35, by = -2 - q * 8, bx = fs * (hwAt(Math.round(by)) + 1); ln(fs * 2, -5, bx, by, C32.b); blade(bx, by, fs, C32.T); }
+  // stuurpeddel
+  const ss = c.sSide;
+  if (c.sT < STROKE) { const by = 1 + (c.sT / STROKE) * 10, bx = ss * (hwAt(Math.round(by)) + 2); ln(ss * 2, 7, bx, by, C32.b); blade(bx, by, ss, C32.B); }
+  else { const bx = ss * (hwAt(11) + 2); ln(ss * 2, 7, bx, 12, C32.b); blade(bx, 12, ss, C32.B); }
+}
+function drawCanoe(x, y, th, gone) {
+  buildCanoe();
+  const st = Math.PI / 36, a = Math.round(th / st) * st, co = Math.cos(a), si = Math.sin(a);
+  for (let oy = -CC; oy <= CC; oy++) for (let ox = -CC; ox <= CC; ox++) {
+    const sx = Math.round(ox * co + oy * si), syy = Math.round(-ox * si + oy * co);
+    let v = 0;
+    if (sx >= -CC && sx <= CC && syy >= -CC && syy <= CC) v = cSrc[(syy + CC) * CG + sx + CC];
+    if (gone > 0 && v && h2(ox + 77, oy + 91) < gone) v = 0;
+    cOut[(oy + CC) * CG + ox + CC] = v;
+  }
+  cCx.putImageData(cImg, 0, 0);
+  ctx.drawImage(cCv, Math.round(x) - CC, Math.round(y) - CC);
+}
+
+function drawParts() {
+  for (const p of parts) {
+    const sy = CY - (p.Y - camPx), col = p.life > p.max / 2 ? p.c1 : p.c2;
+    ctx.fillStyle = col === C32.w ? PAL.w : col === C32.i ? PAL.i : col === C32.u ? PAL.u : col === C32.y ? PAL.y : PAL.T;
+    ctx.fillRect(Math.round(p.x), Math.round(sy), 1, 1);
+  }
+  for (const p of pops) txt(p.s, p.x, CY - (p.Y - camPx) - 4, PAL.y, F_TINY, 'center');
+}
+
+function txt(s, x, y, col, font = F_TINY, align = 'left', ol = true) {
+  ctx.font = font; ctx.textBaseline = 'top'; ctx.textAlign = 'left';
+  if (align !== 'left') { const w = Math.round(ctx.measureText(s).width); x = Math.round(x - (align === 'center' ? w / 2 : w)); }
+  if (ol) { ctx.fillStyle = '#000000'; for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) PF.text(ctx, s, x + dx, y + dy); }
+  ctx.fillStyle = col; PF.text(ctx, s, x, y);
+}
+function panel(x, y, w, h) { ctx.fillStyle = PAL.w; ctx.fillRect(x - 1, y - 1, w + 2, h + 2); ctx.fillStyle = '#000000'; ctx.fillRect(x, y, w, h); }
+
+function drawSpeaker(x, y) {
+  ctx.fillStyle = PAL.w;
+  ctx.fillRect(x, y + 3, 2, 4); ctx.fillRect(x + 2, y + 2, 1, 6); ctx.fillRect(x + 3, y + 1, 1, 8); ctx.fillRect(x + 4, y, 1, 10);
+  if (muted) { ctx.fillStyle = PAL.p; for (let i = 0; i < 4; i++) { ctx.fillRect(x + 6 + i, y + 3 + i, 1, 1); ctx.fillRect(x + 9 - i, y + 3 + i, 1, 1); } }
+  else { ctx.fillRect(x + 6, y + 4, 1, 2); ctx.fillRect(x + 8, y + 2, 1, 6); }
+}
+
+function drawHUD() {
+  ctx.fillStyle = '#000000'; ctx.fillRect(0, 0, W, 13);
+  ctx.fillStyle = PAL.g; ctx.fillRect(0, 13, W, 1);
+  for (let i = 0; i < 3; i++) if (i < lives) ctx.drawImage(SP.life, 2 + i * 11, 5);
+  txt('LV' + lv, 37, 3, PAL.w, F_TINY, 'left', false);
+  // voortgang
+  const bx = 60, bw = 54, p = clamp(c.wy / LEN, 0, 1);
+  ctx.fillStyle = PAL.g; ctx.fillRect(bx, 4, bw, 6); ctx.fillStyle = '#000000'; ctx.fillRect(bx + 1, 5, bw - 2, 4);
+  ctx.fillStyle = PAL.n; ctx.fillRect(bx + 1, 5, Math.round((bw - 2) * p), 4);
+  txt(Math.floor(clamp(c.wy, 0, LEN)) + 'M', bx + bw + 3, 3, PAL.h, F_TINY, 'left', false);
+  // stroming
+  const f = flowAt(c.wy), ax = 146;
+  ctx.fillStyle = f >= 0 ? PAL.u : PAL.o;
+  for (let i = 0; i < 4; i++) { const yy = f >= 0 ? 3 + i : 9 - i; ctx.fillRect(ax - i, yy, 2 * i + 1, 1); }
+  ctx.fillRect(ax, f >= 0 ? 7 : 3, 1, 3);
+  txt((f >= 0 ? 'MEE ' : 'TEGEN ') + Math.abs(f).toFixed(1), ax + 6, 3, f >= 0 ? PAL.u : PAL.o, F_TINY, 'left', false);
+  // score
+  ctx.font = F_TINY; const sw = ctx.measureText(String(score)).width;
+  txt(String(score), 238, 3, PAL.y, F_TINY, 'right', false);
+  ctx.drawImage(SP.bun, Math.round(238 - sw - 11), 4);
+  drawSpeaker(244, 2);
+}
+
+function drawTouchHints() {
+  if (!usedTouch || state !== 'play') return;
+  for (const side of [-1, 1]) {
+    const on = held[side].size > 0, x = side < 0 ? 4 : W - 44;
+    ctx.fillStyle = on ? PAL.y : PAL.g; ctx.fillRect(x, H - 18, 40, 14);
+    ctx.fillStyle = '#000000'; ctx.fillRect(x + 1, H - 17, 38, 12);
+    txt(side < 0 ? '< LINKS' : 'RECHTS >', x + 20, H - 15, on ? PAL.y : PAL.h, F_TINY, 'center', false);
+  }
+}
+
+function drawLevelBanner() {
+  if (state !== 'play' || stT > 3.2) return;
+  if (stT > 2.6 && (Math.floor(t * 8) & 1)) return;
+  const nw = Object.keys(INTRO).find((k) => INTRO[k] === lv);
+  const h = nw ? 70 : 50;
+  panel(28, 34, 200, h);
+  txt('LEVEL ' + lv, 128, 40, PAL.y, F_BIG, 'center', false);
+  let info = counter ? 'TEGENSTROOM! PEDDEL HARD VOOR VAART' : lv > 10 ? 'HET WATER GAAT STEEDS HARDER!' : lv === 1 ? 'RUSTIG BEGINNEN: 500 METER' : '500 METER, IETS MEER STROMING';
+  txt(info, 128, 60, counter ? PAL.o : PAL.w, F_TINY, 'center', false);
+  if (nw) {
+    txt('NIEUW: ' + NEWNAME[nw], 128, 74, PAL.p, F_TINY, 'center', false);
+    txt(NEWTIP[nw], 128, 86, PAL.h, F_TINY, 'center', false);
+  }
+}
+
+function drawRapidWarn() {
+  if (state !== 'play') return;
+  if (rapidsAt(c.wy) > 0) { if (Math.floor(t * 4) & 1) txt('WILD WATER!', 128, 18, PAL.o, F_TINY, 'center'); return; }
+  for (let d = 4; d < 32; d += 2) if (rapidsAt(c.wy + d) > 0) { if (Math.floor(t * 4) & 1) txt('STROOMVERSNELLING!', 128, 18, PAL.o, F_TINY, 'center'); return; }
+}
+
+function drawTitle() {
+  panel(16, 22, 224, 186);
+  txt('PEDDEL', 128, 30, PAL.y, F_BIG, 'center', false);
+  txt('PANIEK', 128, 48, PAL.p, F_BIG, 'center', false);
+  const L = [
+    ['Jij zit achterin de kano en stuurt!', PAL.w],
+    ['', 0],
+    ['<  of LINKER SHIFT : peddel links', PAL.u],
+    ['    de neus draait naar RECHTS', PAL.h],
+    ['>  of RECHTER SHIFT : peddel rechts', PAL.u],
+    ['    de neus draait naar LINKS', PAL.h],
+    ['Telefoon: tik links of rechts op het scherm', PAL.h],
+    ['', 0],
+    ['Vis je lunch op, ontwijk de rest. 3 kano\'s.', PAL.w],
+  ];
+  L.forEach(([s, col], i) => { if (s) txt(s, 128, 70 + i * 10, col, F_TINY, 'center', false); });
+  // topscores
+  let y = 162;
+  if (tops.length) {
+    txt('TOPSCORES', 128, y, PAL.y, F_TINY, 'center', false);
+    tops.slice(0, 3).forEach((r, i) => txt(r.rank + '. ' + r.name + '  ' + r.score, 128, y + 9 + i * 8, PAL.h, F_TINY, 'center', false));
+    y += 34;
+  } else { txt('RECORD: ' + best, 128, y + 8, PAL.y, F_TINY, 'center', false); y += 26; }
+  if (Math.floor(t * 2) & 1) txt('SPATIE OF TIK OM TE STARTEN', 128, Math.min(y, 196), PAL.n, F_TINY, 'center', false);
+}
+
+function draw() {
+  if (!riv) return;
+  renderBG();
+  drawTrees();
+  drawFinish();
+  drawBreads();
+  drawObjects();
+  drawParts();
+  if (state === 'title') { drawCanoe(c.x, CY, 0, 0); drawSpeaker(244, 2); drawTitle(); return; }
+  drawCanoe(c.x, CY, c.th, state === 'sink' ? clamp(stT / 1.6, 0, 1) : state === 'over' ? 1 : 0);
+  drawHUD();
+  drawRapidWarn();
+  drawTouchHints();
+  drawLevelBanner();
+  if (state === 'sink') {
+    panel(20, 60, 216, 34);
+    txt('PLONS!', 128, 65, PAL.p, F_BIG, 'center', false);
+    txt(deathMsg, 128, 83, PAL.w, F_TINY, 'center', false);
+  } else if (state === 'done') {
+    panel(28, 50, 200, 66);
+    txt('LEVEL ' + lv, 128, 56, PAL.y, F_BIG, 'center', false);
+    txt('GEHAALD!', 128, 74, PAL.n, F_PS, 'center', false);
+    txt('LUNCH OPGEVIST: ' + breadGot + ' VAN ' + breadTotal, 128, 88, PAL.w, F_TINY, 'center', false);
+    if (stT > 1 && (Math.floor(t * 2) & 1)) txt('TIK OF SPATIE: VERDER', 128, 101, PAL.h, F_TINY, 'center', false);
+  } else if (state === 'over') {
+    const oh = tops.length ? 120 : 78;
+    panel(24, 40, 208, oh);
+    txt('GAME OVER', 128, 48, PAL.p, F_BIG, 'center', false);
+    txt('ALLE KANO\'S ZIJN GEZONKEN', 128, 68, PAL.h, F_TINY, 'center', false);
+    txt('LEVEL ' + lv + '  ·  ' + score + ' PUNTEN', 128, 82, PAL.y, F_TINY, 'center', false);
+    txt('RECORD: ' + best, 128, 93, PAL.w, F_TINY, 'center', false);
+    if (tops.length) tops.slice(0, 3).forEach((r, i) => txt(r.rank + '. ' + r.name + '  ' + r.score, 128, 106 + i * 9, PAL.h, F_TINY, 'center', false));
+    if (stT > 1.2 && (Math.floor(t * 2) & 1)) txt('TIK OF SPATIE: OPNIEUW', 128, 40 + oh - 14, PAL.n, F_TINY, 'center', false);
+  }
+}
+
+PF.fonts(['Press Start 2P', 'Tiny5']).then(() => { toTitle(); PF.loop(update, { draw }); });
+</script>
+</body>
+</html>

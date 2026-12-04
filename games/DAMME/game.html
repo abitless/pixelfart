@@ -1,0 +1,948 @@
+<!doctype html>
+<!-- Pixelfart · Dammen · © 2026 Pixelfart · code: GPL-3.0-or-later · graphics & geluid: CC BY-SA 4.0 -->
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Dammen</title>
+<script type="application/json" id="pixelfart">
+{
+  "title": "Dammen",
+  "code": "DAMME",
+  "version": "1.0.0",
+  "description": "Dammen op een echt bord van 10 bij 10. Speel tegen de computer (makkelijk, gemiddeld of moeilijk) of tegen een vriend. Versla de computer op Moeilijk zo snel mogelijk!",
+  "categories": ["Strategie", "Puzzel", "2 spelers", "Rustig"],
+  "age": "ALL",
+  "author": "Pixelfart",
+  "score": { "order": "asc", "label": "seconden" },
+  "changelog": "Eerste versie. Alleen winnen op Moeilijk telt voor de topscorelijst: je eigen denktijd in seconden, hoe minder hoe beter."
+}
+</script>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; }
+  body { display: grid; place-items: center; }
+  canvas { image-rendering: pixelated; display: block; }
+</style>
+</head>
+<body>
+<canvas id="game" width="320" height="180"></canvas>
+<script>
+// Pixelfart-platformbrug: op pixelfart.nl de echte SDK, los geopend deze eenvoudige vervanging.
+const PF = window.Pixelfart || (() => {
+  const onP = [], onR = [];
+  document.addEventListener('visibilitychange', () => (document.hidden ? onP : onR).forEach((f) => f()));
+  const note = (t) => { // testmelding bovenin; alleen los geopend, nooit op de site
+    let n = document.getElementById('pf-test');
+    if (!n) {
+      n = document.createElement('div'); n.id = 'pf-test'; n.title = 'Klik om te verbergen';
+      n.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:99;padding:4px 8px;background:#ffcf4a;color:#000;'
+        + 'font:12px/1.4 monospace;text-align:center;cursor:pointer';
+      n.onclick = () => n.remove(); document.body.appendChild(n);
+    }
+    n.textContent = t;
+  };
+  const intro = () => note('TESTVERSIE · Topscores en pixelfonts werken pas als de game op pixelfart.nl staat. '
+    + 'Klaar? Stuur dit HTML-bestand naar Pixelfart. (klik om te verbergen)');
+  if (document.body) intro(); else addEventListener('DOMContentLoaded', intro);
+  return {
+    inSite: false,
+    get paused() { return document.hidden; },
+    fit(cv, o = {}) {
+      const go = () => {
+        let s = Math.min(innerWidth / cv.width, innerHeight / cv.height);
+        if (o.mode === 'integer' && s >= 1) s = Math.floor(s);
+        cv.style.width = Math.floor(cv.width * s) + 'px'; cv.style.height = Math.floor(cv.height * s) + 'px';
+      };
+      cv.style.imageRendering = 'pixelated'; addEventListener('resize', go); go(); return go;
+    },
+    loop(update, o = {}) {
+      let last = 0, raf = 0, on = true; const gap = 1000 / (o.fps || 60) - 1;
+      const frame = (t) => {
+        raf = 0; if (!on || document.hidden) return; raf = requestAnimationFrame(frame);
+        if (last && t - last < gap) return;
+        const dt = last ? Math.min((t - last) / 1000, 0.1) : 0; last = t; update(dt); if (o.draw) o.draw();
+      };
+      const go = () => { if (!raf && on && !document.hidden) { last = 0; raf = requestAnimationFrame(frame); } };
+      onR.push(go); go();
+      return { stop() { on = false; cancelAnimationFrame(raf); raf = 0; }, start() { on = true; go(); } };
+    },
+    onPause: (f) => onP.push(f), onResume: (f) => onR.push(f),
+    fonts: () => Promise.resolve(),
+    text: (c, s, x, y) => c.fillText(s, Math.round(x), Math.round(y)),
+    topscores() {}, // los geopend is er geen topscorelijst
+    score(n) { note('TESTVERSIE · Score ' + Math.floor(n) + ': online vraagt de site nu om 3 letters voor de topscorelijst.'); },
+    back() { note('TESTVERSIE · Online ga je nu terug naar pixelfart.nl.'); },
+    store: {
+      get(k, d) { try { const v = localStorage.getItem('pf:' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+      set(k, v) { try { localStorage.setItem('pf:' + k, JSON.stringify(v)); } catch (e) {} },
+    },
+  };
+})();
+
+// ==ENGINE START==
+// Internationaal dammen, 10x10. Bord = 100 vakjes (y*10+x); alleen (x+y) oneven is donker.
+// 1 = witte steen, 2 = witte dam, -1 = zwarte steen, -2 = zwarte dam. Wit staat onderaan en begint.
+const DIRS = [[-1, -1], [1, -1], [-1, 1], [1, 1]];
+const inB = (x, y) => x >= 0 && x < 10 && y >= 0 && y < 10;
+
+function initBoard() {
+  const b = new Int8Array(100);
+  for (let y = 0; y < 10; y++) for (let x = 0; x < 10; x++) {
+    if (!((x + y) & 1)) continue;
+    if (y < 4) b[y * 10 + x] = -1; else if (y > 5) b[y * 10 + x] = 1;
+  }
+  return b;
+}
+
+// Slagen zoeken (diepte eerst). Geslagen stenen blijven staan tot de slag klaar is: je springt niet twee keer over dezelfde.
+function capDFS(b, side, from, cur, king, caps, path, out) {
+  let any = false;
+  const cx = cur % 10, cy = (cur / 10) | 0;
+  for (const [dx, dy] of DIRS) {
+    if (!king) {
+      const mx = cx + dx, my = cy + dy, lx = mx + dx, ly = my + dy;
+      if (!inB(lx, ly)) continue;
+      const m = my * 10 + mx, l = ly * 10 + lx;
+      if (b[m] * side < 0 && b[l] === 0 && caps.indexOf(m) < 0) {
+        any = true; caps.push(m); path.push(l);
+        capDFS(b, side, from, l, false, caps, path, out);
+        caps.pop(); path.pop();
+      }
+    } else {
+      let x = cx + dx, y = cy + dy;
+      while (inB(x, y) && b[y * 10 + x] === 0) { x += dx; y += dy; }
+      if (!inB(x, y)) continue;
+      const m = y * 10 + x;
+      if (b[m] * side >= 0 || caps.indexOf(m) >= 0) continue;
+      x += dx; y += dy;
+      while (inB(x, y) && b[y * 10 + x] === 0) {
+        const l = y * 10 + x;
+        any = true; caps.push(m); path.push(l);
+        capDFS(b, side, from, l, true, caps, path, out);
+        caps.pop(); path.pop();
+        x += dx; y += dy;
+      }
+    }
+  }
+  if (!any && caps.length) out.push({ from, to: cur, path: path.slice(), caps: caps.slice() });
+}
+
+// Alle reglementaire zetten: slaan is verplicht, en dan de slag met de meeste stenen.
+function genMoves(b, side) {
+  const caps = [];
+  for (let i = 0; i < 100; i++) {
+    const p = b[i];
+    if (p * side <= 0) continue;
+    b[i] = 0;
+    capDFS(b, side, i, i, p === 2 || p === -2, [], [], caps);
+    b[i] = p;
+  }
+  if (caps.length) {
+    let max = 0;
+    for (const c of caps) if (c.caps.length > max) max = c.caps.length;
+    const seen = new Set(), out = [];
+    for (const c of caps) {
+      if (c.caps.length !== max) continue;
+      const k = c.from + '-' + c.to + '-' + c.caps.slice().sort((a, z) => a - z).join('.');
+      if (seen.has(k)) continue;
+      seen.add(k); out.push(c);
+    }
+    return out;
+  }
+  const out = [];
+  const fwd = side === 1 ? -1 : 1;
+  for (let i = 0; i < 100; i++) {
+    const p = b[i];
+    if (p * side <= 0) continue;
+    const x = i % 10, y = (i / 10) | 0;
+    if (p === 1 || p === -1) {
+      for (const dx of [-1, 1]) {
+        const nx = x + dx, ny = y + fwd;
+        if (inB(nx, ny) && b[ny * 10 + nx] === 0) out.push({ from: i, to: ny * 10 + nx, path: [ny * 10 + nx], caps: [] });
+      }
+    } else {
+      for (const [dx, dy] of DIRS) {
+        let nx = x + dx, ny = y + dy;
+        while (inB(nx, ny) && b[ny * 10 + nx] === 0) {
+          out.push({ from: i, to: ny * 10 + nx, path: [ny * 10 + nx], caps: [] });
+          nx += dx; ny += dy;
+        }
+      }
+    }
+  }
+  return out;
+}
+
+// Voert een zet uit; een steen wordt alleen dam als hij zijn zet op de achterste rij eindigt.
+function applyMove(b, m) {
+  let p = b[m.from];
+  b[m.from] = 0;
+  for (const c of m.caps) b[c] = 0;
+  const ty = (m.to / 10) | 0;
+  if (p === 1 && ty === 0) p = 2;
+  if (p === -1 && ty === 9) p = -2;
+  b[m.to] = p;
+  return p;
+}
+
+function evalBoard(b, side) {
+  let s = 0;
+  for (let i = 0; i < 100; i++) {
+    const p = b[i];
+    if (!p) continue;
+    const x = i % 10, y = (i / 10) | 0;
+    const mid = x >= 3 && x <= 6 ? 4 : (x === 0 || x === 9 ? -3 : 0);
+    if (p === 1) s += 100 + (9 - y) * 3 + mid + (y === 9 ? 5 : 0);
+    else if (p === -1) s -= 100 + y * 3 + mid + (y === 0 ? 5 : 0);
+    else if (p === 2) s += 320;
+    else s -= 320;
+  }
+  return s * side;
+}
+
+let NODES = 0, DEADLINE = Infinity;
+const TIMEOUT = { timeout: true };
+const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+
+function search(b, side, depth, alpha, beta, ply) {
+  if ((++NODES & 511) === 0 && now() > DEADLINE) throw TIMEOUT;
+  const ms = genMoves(b, side);
+  if (!ms.length) return -100000 + ply;
+  if ((depth <= 0 && !ms[0].caps.length) || ply >= 48) return evalBoard(b, side);
+  let best = -1e9;
+  for (const m of ms) {
+    const nb = b.slice(); applyMove(nb, m);
+    const v = -search(nb, -side, depth - 1, -beta, -alpha, ply + 1);
+    if (v > best) { best = v; if (v > alpha) { alpha = v; if (alpha >= beta) break; } }
+  }
+  return best;
+}
+
+function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = (Math.random() * (i + 1)) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; }
+
+// Score per zet (volledig venster), voor de niveaus die bewust een foutje maken.
+function rootScores(b, side, ms, depth) {
+  return ms.map((m) => { const nb = b.slice(); applyMove(nb, m); return -search(nb, -side, depth - 1, -1e9, 1e9, 1); });
+}
+
+function pickNear(ms, sc, margin) {
+  const best = Math.max(...sc);
+  const ok = ms.filter((m, i) => sc[i] >= best - margin);
+  return ok[(Math.random() * ok.length) | 0];
+}
+
+// Niveau 1 = Makkelijk, 2 = Gemiddeld, 3 = Moeilijk
+function cpuMove(b, side, level) {
+  const ms = shuffle(genMoves(b, side));
+  if (ms.length <= 1) return ms[0];
+  try {
+    if (level === 1) {
+      if (Math.random() < 0.4) return ms[(Math.random() * ms.length) | 0];
+      DEADLINE = now() + 2000;
+      return pickNear(ms, rootScores(b, side, ms, 2), 45);
+    }
+    if (level === 2) {
+      DEADLINE = now() + 2500;
+      const sc = rootScores(b, side, ms, 4);
+      return Math.random() < 0.2 ? pickNear(ms, sc, 30) : pickNear(ms, sc, 0);
+    }
+  } catch (e) {
+    if (e !== TIMEOUT) throw e;
+    DEADLINE = Infinity;
+    return pickNear(ms, rootScores(b, side, ms, 1), 0);
+  }
+  // Moeilijk: steeds een stapje dieper zoeken zolang er tijd is; beste zet vooraan voor snelle afkap.
+  DEADLINE = now() + 1400;
+  let order = ms.slice(), best = ms[0];
+  for (let depth = 2; depth <= 16; depth++) {
+    try {
+      let alpha = -1e9, bm = null, bv = -1e9;
+      for (const m of order) {
+        const nb = b.slice(); applyMove(nb, m);
+        const v = -search(nb, -side, depth - 1, -1e9, -alpha, 1);
+        if (v > bv) { bv = v; bm = m; if (v > alpha) alpha = v; }
+      }
+      best = bm;
+      order = [bm].concat(order.filter((m) => m !== bm));
+      if (Math.abs(bv) > 90000) break;
+    } catch (e) {
+      if (e !== TIMEOUT) throw e;
+      break;
+    }
+  }
+  DEADLINE = Infinity;
+  return best;
+}
+// ==ENGINE END==
+
+// ---- Scherm en lay-out ----
+const cv = document.getElementById('game');
+let ctx = cv.getContext('2d');
+const refit = PF.fit(cv, { mode: 'contain' });
+let LAND = true, dirty = true;
+
+// Het canvas vult het hele scherm in spelpixels: vergroting zo groot mogelijk (hele factor vanaf 2×).
+function layout() {
+  const W = innerWidth, H = innerHeight;
+  LAND = W / H >= 1.15;
+  const minW = LAND ? 300 : 180, minH = LAND ? 180 : 290;
+  let s = Math.min(W / minW, H / minH);
+  s = s >= 2 ? Math.floor(s) : Math.max(1, s);
+  cv.width = Math.max(minW, Math.floor(W / s));
+  cv.height = Math.max(minH, Math.floor(H / s));
+  ctx.imageSmoothingEnabled = false;
+  refit();
+  dirty = true;
+}
+addEventListener('resize', layout);
+
+const C = {
+  bg: '#000000', wit: '#f2f2f2', lgrijs: '#bdbdbd', grijs: '#8a8a8a', lijn: '#6a6a6a', dgrijs: '#2a2a2a',
+  groen: '#5dde7a', blauw: '#6ec9ff', geel: '#ffcf4a', roze: '#ff5c8a', oranje: '#ff9a4a', mint: '#9be3d0',
+  licht: '#e3c89a', donker: '#9a6a44', laatst: '#b8844e', rand: '#5a3a24', randL: '#7a5234',
+};
+const F_BIG = '16px "Press Start 2P", monospace';
+const F_MED = '8px "Press Start 2P", monospace';
+const F_SM = '8px "Tiny5", monospace';
+
+function txt(s, x, y, col, font, align) {
+  ctx.font = font || F_SM; ctx.fillStyle = col; ctx.textAlign = align || 'left'; ctx.textBaseline = 'top';
+  PF.text(ctx, s, Math.round(x), Math.round(y));
+}
+function tw(s, font) { ctx.font = font || F_SM; return ctx.measureText(s).width; }
+function wrap(s, maxW, font) {
+  ctx.font = font || F_SM;
+  const words = s.split(' '), lines = []; let line = '';
+  for (const w of words) {
+    const t = line ? line + ' ' + w : w;
+    if (line && ctx.measureText(t).width > maxW) { lines.push(line); line = w; } else line = t;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+function rect(x, y, w, h, col) { ctx.fillStyle = col; ctx.fillRect(x, y, w, h); }
+function frame(x, y, w, h, col, fill) { rect(x, y, w, h, col); rect(x + 1, y + 1, w - 2, h - 2, fill); }
+const mmss = (s) => { s = Math.floor(s); return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); };
+
+// Knoppen: elke tekenbeurt opnieuw geregistreerd, zodat aantikken altijd klopt met wat je ziet.
+let hits = [];
+function btn(x, y, w, h, label, act, o) {
+  o = o || {};
+  const font = o.font || F_SM;
+  let border = o.on ? C.groen : C.lijn, fill = o.on ? C.groen : C.dgrijs, col = o.on ? C.bg : C.wit;
+  if (o.dis) { border = C.dgrijs; fill = '#111111'; col = C.lijn; }
+  if (o.focus) rect(x - 1, y - 1, w + 2, h + 2, C.geel);
+  frame(x, y, w, h, o.focus ? C.geel : border, fill);
+  txt(label, x + w / 2, y + Math.floor((h - 8) / 2) + (font === F_SM ? 1 : 0), col, font, 'center');
+  if (!o.dis && act) hits.push({ x, y, w, h, act });
+}
+
+// Pixel-sprites voor de stenen (14×14): bovenkant, groef, rand eronder, en een kroontje voor een dam.
+function makePiece(c, king) {
+  const s = document.createElement('canvas'); s.width = s.height = 14;
+  const g = s.getContext('2d');
+  const inTop = (x, y) => { const dx = x + 0.5 - 7, dy = y + 0.5 - 6; return dx * dx + dy * dy <= 36; };
+  const inRim = (x, y) => { const dx = x + 0.5 - 7, dy = y + 0.5 - 8; return dx * dx + dy * dy <= 36; };
+  const inU = (x, y) => inTop(x, y) || inRim(x, y);
+  for (let y = 0; y < 14; y++) for (let x = 0; x < 14; x++) {
+    let col = null;
+    if (inTop(x, y)) {
+      const edge = !inTop(x - 1, y) || !inTop(x + 1, y) || !inTop(x, y - 1) || !inTop(x, y + 1);
+      if (edge) col = c.o;
+      else {
+        const dx = x + 0.5 - 7, dy = y + 0.5 - 6, d = Math.sqrt(dx * dx + dy * dy);
+        col = d > 3.3 && d < 4.4 ? c.g : c.f;
+        if ((x === 4 && y === 3) || (x === 5 && y === 2) || (x === 3 && y === 4)) col = c.l;
+      }
+    } else if (inRim(x, y)) {
+      const edge = !inU(x - 1, y) || !inU(x + 1, y) || !inU(x, y + 1);
+      col = edge ? c.o : c.r;
+    }
+    if (col) { g.fillStyle = col; g.fillRect(x, y, 1, 1); }
+  }
+  if (king) {
+    const K = ['X.XX.X', 'XXXXXX', 'XXXXXX'];
+    K.forEach((row, ry) => [...row].forEach((ch, rx) => {
+      if (ch !== 'X') return;
+      g.fillStyle = ry === 2 ? '#c98a1a' : C.geel; g.fillRect(4 + rx, 4 + ry, 1, 1);
+    }));
+  }
+  return s;
+}
+const PW = { f: '#f2f2f2', g: '#bdbdbd', r: '#8a8a8a', l: '#ffffff', o: '#000000' };
+const PB = { f: '#4a4a4a', g: '#2a2a2a', r: '#1a1a1a', l: '#7a7a7a', o: '#000000' };
+const SPR = { 1: makePiece(PW, false), 2: makePiece(PW, true), '-1': makePiece(PB, false), '-2': makePiece(PB, true) };
+
+// Geblokt patroon (3 van de 4 pixels zwart) om het spel achter een melding donker te maken.
+let DITHER = null;
+function dither() {
+  if (!DITHER) {
+    const s = document.createElement('canvas'); s.width = s.height = 2;
+    const g = s.getContext('2d'); g.fillStyle = '#000'; g.fillRect(0, 0, 2, 1); g.fillRect(1, 1, 1, 1);
+    DITHER = s;
+  }
+  ctx.fillStyle = ctx.createPattern(DITHER, 'repeat'); ctx.fillRect(0, 0, cv.width, cv.height);
+}
+
+// Luidspreker (12×12), met golfjes of met een kruis.
+function speaker(x, y) {
+  const on = !muted;
+  frame(x, y, 14, 14, C.lijn, C.dgrijs);
+  const p = (px, py, w, h, c) => rect(x + 1 + px, y + 1 + py, w, h, c);
+  p(1, 4, 3, 4, C.wit); p(4, 3, 1, 6, C.wit); p(5, 2, 1, 8, C.wit); p(6, 1, 1, 10, C.wit);
+  if (on) { p(8, 4, 1, 4, C.groen); p(10, 2, 1, 8, C.groen); }
+  else { for (let i = 0; i < 4; i++) { p(8 + i, 4 + i, 1, 1, C.roze); p(11 - i, 4 + i, 1, 1, C.roze); } }
+  hits.push({ x: x - 2, y: y - 2, w: 18, h: 18, act: toggleMute });
+}
+
+// ---- Geluid (Web Audio, pas na de eerste tik) ----
+let AC = null, master = null, muted = !!PF.store.get('muted', false);
+function audioInit() {
+  if (AC) { if (AC.state === 'suspended' && !PF.paused) AC.resume(); return; }
+  const A = window.AudioContext || window.webkitAudioContext;
+  if (!A) return;
+  AC = new A(); master = AC.createGain(); master.gain.value = muted ? 0 : 0.22; master.connect(AC.destination);
+}
+function beep(f, d, type, when, vol) {
+  if (!AC || muted) return;
+  const t = AC.currentTime + (when || 0);
+  const o = AC.createOscillator(), g = AC.createGain();
+  o.type = type || 'square'; o.frequency.setValueAtTime(f, t);
+  g.gain.setValueAtTime(vol || 0.4, t); g.gain.exponentialRampToValueAtTime(0.001, t + d);
+  o.connect(g); g.connect(master); o.start(t); o.stop(t + d + 0.02);
+}
+const SFX = {
+  tik: () => beep(520, 0.05, 'square', 0, 0.25),
+  zet: () => { beep(330, 0.06, 'triangle', 0, 0.5); beep(220, 0.08, 'triangle', 0.04, 0.4); },
+  slag: () => { beep(160, 0.09, 'square', 0, 0.35); beep(110, 0.1, 'square', 0.05, 0.3); },
+  dam: () => [523, 659, 784, 1047].forEach((f, i) => beep(f, 0.12, 'square', i * 0.08, 0.25)),
+  fout: () => beep(140, 0.12, 'square', 0, 0.3),
+  win: () => [523, 659, 784, 659, 784, 1047].forEach((f, i) => beep(f, 0.16, 'square', i * 0.11, 0.3)),
+  verlies: () => [392, 330, 262, 196].forEach((f, i) => beep(f, 0.22, 'triangle', i * 0.16, 0.5)),
+};
+function toggleMute() {
+  muted = !muted; PF.store.set('muted', muted);
+  if (master) master.gain.value = muted ? 0 : 0.22;
+  dirty = true;
+}
+PF.onPause(() => { if (AC) AC.suspend(); });
+PF.onResume(() => { if (AC) AC.resume(); dirty = true; });
+
+// ---- Spelstand ----
+const NIVEAUS = ['', 'MAKKELIJK', 'GEMIDDELD', 'MOEILIJK'];
+let opts = { tegen: PF.store.get('tegen', 'cpu') === 'vriend' ? 'vriend' : 'cpu', niveau: +PF.store.get('niveau', 1) };
+if (!(opts.niveau >= 1 && opts.niveau <= 3)) opts.niveau = 1;
+let scene = 'menu', overlay = null, menuFocus = 2, uPage = 0, keyMode = false, stopFocus = 1;
+let G = null, blink = false, blinkT = 0;
+let TOPS = null, record = PF.store.get('record', 0);
+PF.topscores((list) => { TOPS = list; dirty = true; });
+
+const vsCpu = () => opts.tegen === 'cpu';
+const isHuman = (side) => !vsCpu() || side === 1;
+const timed = () => vsCpu() && opts.niveau === 3;
+
+function newGame() {
+  G = {
+    board: initBoard(), turn: 1, legal: [], sel: -1, prefix: [], cands: [], anim: null, last: null,
+    msg: '', msgT: 0, time: 0, over: null, think: false, hist: new Map(), kingMoves: 0, cx: 4, cy: 6, scored: false,
+  };
+  scene = 'game'; overlay = null;
+  startTurn();
+}
+
+function count(side) { let n = 0; for (let i = 0; i < 100; i++) if (G.board[i] * side > 0) n++; return n; }
+
+function startTurn() {
+  G.legal = genMoves(G.board, G.turn);
+  G.sel = -1; G.prefix = []; G.cands = [];
+  const key = G.turn + ':' + G.board.join('');
+  const n = (G.hist.get(key) || 0) + 1;
+  G.hist.set(key, n);
+  dirty = true;
+  if (!G.legal.length) return endGame(-G.turn, count(G.turn) ? 'vast' : 'op');
+  if (n >= 3) return endGame(0, 'herhaling');
+  if (G.kingMoves >= 50) return endGame(0, 'dammen');
+  if (!isHuman(G.turn)) {
+    G.think = true;
+    const g = G, wait = [0, 650, 450, 200][opts.niveau];
+    setTimeout(() => {
+      if (G !== g || scene !== 'game' || g.over) return;
+      const m = cpuMove(g.board.slice(), g.turn, opts.niveau);
+      g.think = false;
+      startAnim(m);
+    }, wait);
+  }
+}
+
+function startAnim(m) {
+  G.anim = { m, t: 0, piece: G.board[m.from], step: -1 };
+  G.sel = -1; G.prefix = []; G.cands = [];
+  dirty = true;
+}
+
+const STEP = 0.14;
+function finishMove() {
+  const { m, piece } = G.anim;
+  const np = applyMove(G.board, m);
+  G.kingMoves = (!m.caps.length && (piece === 2 || piece === -2)) ? G.kingMoves + 1 : 0;
+  G.last = { from: m.from, to: m.to };
+  G.anim = null;
+  if (np !== piece) SFX.dam(); else if (!m.caps.length) SFX.zet();
+  G.turn = -G.turn;
+  startTurn();
+}
+
+function endGame(winner, reason) {
+  G.over = { winner, reason, newRecord: false };
+  overlay = 'over';
+  dirty = true;
+  const humanWon = vsCpu() ? winner === 1 : winner !== 0;
+  if (vsCpu() && winner === -1) SFX.verlies(); else if (humanWon) SFX.win(); else SFX.zet();
+  if (timed() && winner === 1 && !G.scored) {
+    G.scored = true;
+    const secs = Math.min(5999, Math.max(1, Math.round(G.time)));
+    G.over.secs = secs;
+    if (!record || secs < record) { record = secs; PF.store.set('record', secs); G.over.newRecord = true; }
+    PF.score(secs);
+  }
+}
+
+function say(s) { G.msg = s; G.msgT = 2.6; dirty = true; }
+
+// Een vakje aantikken (met vinger, muis of spatie).
+function tapSquare(i) {
+  if (!G || G.over || G.anim || G.think || !isHuman(G.turn)) return;
+  const k = G.prefix.length;
+  if (G.sel >= 0) {
+    const next = G.cands.filter((m) => m.path[k] === i);
+    if (next.length) {
+      G.prefix.push(i); G.cands = next; SFX.tik();
+      if (sameResult(next)) startAnim(next[0]);
+      dirty = true; return;
+    }
+    const fin = G.cands.filter((m) => m.to === i);
+    if (fin.length && sameResult(fin)) { startAnim(fin[0]); return; }
+    if (fin.length) { say('Tik de vakjes aan waar je landt.'); return; }
+  }
+  const p = G.board[i];
+  if (p * G.turn > 0) {
+    const ms = G.legal.filter((m) => m.from === i);
+    if (!ms.length) {
+      SFX.fout();
+      say(G.legal[0].caps.length ? 'Slaan is verplicht! Kies een oranje steen.' : 'Die steen kan nu niet verder.');
+      G.sel = -1; G.prefix = []; G.cands = []; return;
+    }
+    G.sel = i; G.prefix = []; G.cands = ms; SFX.tik(); dirty = true;
+    return;
+  }
+  if (G.sel >= 0) { G.sel = -1; G.prefix = []; G.cands = []; dirty = true; }
+}
+function sameResult(ms) {
+  const key = (m) => m.to + '-' + m.caps.slice().sort((a, z) => a - z).join('.');
+  const k0 = key(ms[0]);
+  return ms.every((m) => key(m) === k0);
+}
+
+// ---- Uitleg ----
+const UITLEG = [
+  ['HET BORD', 'Dammen speel je op een bord van 10 bij 10 vakjes, alleen op de donkere vakjes. Iedere speler heeft 20 stenen. Wit begint, daarna is het om de beurt.'],
+  ['ZETTEN', 'Een gewone steen gaat 1 vakje schuin vooruit, naar een leeg vakje.'],
+  ['SLAAN', 'Staat er schuin naast jouw steen een steen van de ander, met een leeg vakje erachter? Dan spring je eroverheen en is die steen weg. Slaan mag ook achteruit. Kun je daarna nog een keer springen, dan ga je gewoon door.'],
+  ['SLAAN MOET', 'Kun je slaan, dan moet je slaan. Kun je op meer manieren slaan, dan kies je de slag met de meeste stenen. Stenen die moeten slaan, knipperen oranje.'],
+  ['DAM', 'Eindigt jouw steen zijn zet op de achterste rij van de ander, dan wordt hij een dam (met kroontje). Een dam mag over de hele schuine lijn schuiven, vooruit en achteruit, en ook van ver slaan.'],
+  ['WINNEN', 'Je wint als de ander geen stenen meer heeft, of geen zet meer kan doen. Komt dezelfde stand 3 keer terug, of schuiven jullie samen 50 keer alleen met dammen zonder te slaan, dan is het remise: gelijkspel.'],
+  ['ZO SPEEL JE', 'Tik op je steen en dan op het vakje waar hij heen moet. Bij een slag over meer stenen tik je de vakjes aan waar je landt. Toetsenbord: pijltjes om een vakje te kiezen, spatie om te tikken, U voor uitleg, M voor geluid.'],
+  ['KLOKJE', 'Op Moeilijk loopt er een klokje als jij aan de beurt bent. Versla je de computer, dan komt je tijd op de topscorelijst. Hoe sneller, hoe beter!'],
+];
+let uCache = { w: 0, lines: null };
+function uitlegLines(w) {
+  if (uCache.w === w) return uCache.lines;
+  const lines = [];
+  UITLEG.forEach(([h, t], i) => {
+    if (i) lines.push(null);
+    lines.push({ s: h, c: C.geel });
+    wrap(t, w).forEach((s) => lines.push({ s, c: C.wit }));
+  });
+  uCache = { w, lines };
+  return lines;
+}
+function uitlegPages(w, per) {
+  const lines = uitlegLines(w), pages = [];
+  let cur = [];
+  for (const l of lines) {
+    if (cur.length >= per) { pages.push(cur); cur = []; }
+    if (l === null && !cur.length) continue;
+    cur.push(l);
+  }
+  if (cur.length) pages.push(cur);
+  // een kopje niet los onderaan een pagina laten staan
+  for (let p = 0; p < pages.length - 1; p++) {
+    const pg = pages[p], last = pg[pg.length - 1];
+    if (last && last.c === C.geel) { pages[p + 1].unshift(pg.pop()); }
+    while (pg.length && pg[pg.length - 1] === null) pg.pop();
+  }
+  return pages;
+}
+function openUitleg() { overlay = 'uitleg'; uPage = 0; dirty = true; }
+function closeUitleg() { overlay = G && G.over ? 'over' : null; dirty = true; }
+
+// ---- Tekenen ----
+function draw() {
+  if (!dirty) return;
+  dirty = false;
+  hits = [];
+  rect(0, 0, cv.width, cv.height, C.bg);
+  if (scene === 'menu') drawMenu(); else drawGame();
+  if (overlay) {
+    hits = [];
+    if (overlay === 'uitleg') drawUitleg();
+    else { dither(); if (overlay === 'over') drawOver(); else if (overlay === 'stop') drawStop(); }
+  }
+}
+
+function drawMenu() {
+  const cw = cv.width, ch = cv.height, colW = 168, colH = 164, boxW = 112, boxH = 72;
+  let x0, y0, sx, sy;
+  if (LAND) {
+    const tot = colW + 14 + boxW;
+    x0 = Math.floor((cw - tot) / 2); y0 = Math.floor((ch - colH) / 2);
+    sx = x0 + colW + 14; sy = y0 + 34;
+  } else {
+    x0 = Math.floor((cw - colW) / 2); y0 = Math.max(6, Math.floor((ch - colH - 10 - boxH) / 2));
+    sx = x0 + Math.floor((colW - boxW) / 2); sy = y0 + colH + 10;
+  }
+  const cx = x0 + colW / 2;
+  let y = y0;
+  txt('DAMMEN', cx, y, C.geel, F_BIG, 'center');
+  ctx.drawImage(SPR[1], cx - 68, y + 1); ctx.drawImage(SPR[-2], cx + 54, y + 1);
+  y += 26;
+  txt('TEGENSTANDER', x0, y, C.grijs); y += 10;
+  btn(x0, y, 83, 14, 'COMPUTER', () => setOpt('tegen', 'cpu'), { on: vsCpu() });
+  btn(x0 + 85, y, 83, 14, 'VRIEND', () => setOpt('tegen', 'vriend'), { on: !vsCpu() });
+  y += 20;
+  txt('NIVEAU', x0, y, vsCpu() ? C.grijs : C.lijn); y += 10;
+  for (let n = 1; n <= 3; n++) {
+    btn(x0 + (n - 1) * 57, y, 54, 14, NIVEAUS[n], () => setOpt('niveau', n),
+      { on: vsCpu() && opts.niveau === n, dis: !vsCpu(), focus: keyMode && menuFocus === 1 && opts.niveau === n });
+  }
+  y += 20;
+  const hint = !vsCpu() ? 'Om de beurt op hetzelfde scherm. Wit begint.'
+    : opts.niveau === 1 ? 'Voor beginners. De computer maakt nog fouten.'
+    : opts.niveau === 2 ? 'De computer speelt goed, maar mist soms iets.'
+    : 'Met klokje! Versla de computer zo snel mogelijk.';
+  wrap(hint, colW).slice(0, 2).forEach((l, i) => txt(l, cx, y + i * 10, timed() ? C.oranje : C.mint, F_SM, 'center'));
+  y += 26;
+  btn(x0 + 34, y, 100, 20, 'SPELEN', newGame, { on: true, font: F_MED, focus: keyMode && menuFocus === 2 });
+  y += 28;
+  btn(x0 + 54, y, 60, 14, 'UITLEG', openUitleg, { focus: keyMode && menuFocus === 3 });
+  // focusrand om de rij "tegenstander"
+  if (keyMode && menuFocus === 0) {
+    const fx = vsCpu() ? x0 : x0 + 85;
+    rect(fx - 1, y0 + 35, 85, 1, C.geel); rect(fx - 1, y0 + 50, 85, 1, C.geel);
+    rect(fx - 1, y0 + 35, 1, 16, C.geel); rect(fx + 83, y0 + 35, 1, 16, C.geel);
+  }
+  drawScores(sx, sy, boxW, boxH);
+  speaker(cw - 18, 4);
+}
+
+function drawScores(x, y, w, h) {
+  frame(x, y, w, h, C.lijn, '#111111');
+  txt('SNELSTE TIJDEN', x + w / 2, y + 5, C.geel, F_SM, 'center');
+  txt('op Moeilijk', x + w / 2, y + 14, C.grijs, F_SM, 'center');
+  if (TOPS && TOPS.length) {
+    TOPS.slice(0, 4).forEach((r, i) => {
+      const ly = y + 27 + i * 10;
+      txt(r.rank + '.', x + 8, ly, C.grijs);
+      txt(String(r.name || '???'), x + 22, ly, C.wit);
+      txt(mmss(r.score), x + w - 8, ly, C.groen, F_SM, 'right');
+    });
+  } else if (record) {
+    txt('JOUW RECORD', x + w / 2, y + 32, C.wit, F_SM, 'center');
+    txt(mmss(record), x + w / 2, y + 44, C.groen, F_MED, 'center');
+  } else {
+    wrap('Nog geen tijd. Versla jij de computer?', w - 12).forEach((l, i) => txt(l, x + w / 2, y + 32 + i * 10, C.lgrijs, F_SM, 'center'));
+  }
+}
+
+function setOpt(k, v) {
+  if (k === 'tegen') { opts.tegen = v; PF.store.set('tegen', v); }
+  else { if (!vsCpu()) return; opts.niveau = v; PF.store.set('niveau', v); }
+  SFX.tik(); dirty = true;
+}
+
+// Bord: 10×16 = 160 pixels met een rand van 3.
+let BX = 0, BY = 0;
+function drawGame() {
+  const cw = cv.width, ch = cv.height;
+  if (LAND) {
+    const tot = 166 + 8 + 124;
+    const gx = Math.floor((cw - tot) / 2), gy = Math.floor((ch - 166) / 2);
+    BX = gx + 3; BY = gy + 3;
+    drawBoard();
+    drawSide(gx + 166 + 8, gy, 124, 166);
+  } else {
+    const tot = 30 + 166 + 56;
+    const gy = Math.floor((ch - tot) / 2), gx = Math.floor((cw - 166) / 2);
+    BX = gx + 3; BY = gy + 33;
+    drawTop(gx, gy, 166);
+    drawBoard();
+    drawBottom(gx, gy + 30 + 166 + 6, 166);
+  }
+}
+
+function turnLabel() {
+  if (G.over) return 'AFGELOPEN';
+  if (vsCpu()) return G.turn === 1 ? 'JOUW BEURT' : 'DENKT NA' + '...'.slice(0, 1 + Math.floor(Date.now() / 300) % 3);
+  return G.turn === 1 ? 'WIT AAN ZET' : 'ZWART AAN ZET';
+}
+const modeLabel = () => (vsCpu() ? 'COMPUTER - ' + NIVEAUS[opts.niveau] : '2 SPELERS');
+
+function drawSide(x, y, w, h) {
+  txt(vsCpu() ? 'TEGEN DE COMPUTER' : 'MET Z\'N TWEEEN', x, y, C.grijs);
+  txt(vsCpu() ? 'NIVEAU: ' + NIVEAUS[opts.niveau] : 'OP 1 SCHERM', x, y + 10, timed() ? C.oranje : C.grijs);
+  let yy = y + 26;
+  frame(x, yy, w, 20, G.turn === 1 ? C.wit : C.lijn, '#111111');
+  ctx.drawImage(SPR[G.turn], x + 4, yy + 3);
+  txt(turnLabel(), x + 22, yy + 6, G.turn === 1 || !vsCpu() ? C.wit : C.lgrijs, F_MED);
+  yy += 28;
+  if (timed()) {
+    txt('JOUW TIJD', x, yy, C.grijs);
+    txt(mmss(G.time), x + w, yy - 4, C.geel, F_BIG, 'right');
+    yy += 22;
+  }
+  ctx.drawImage(SPR[1], x, yy); txt(String(count(1)), x + 18, yy + 4, C.wit, F_MED);
+  ctx.drawImage(SPR[-1], x + 50, yy); txt(String(count(-1)), x + 68, yy + 4, C.wit, F_MED);
+  yy += 20;
+  if (G.msg) wrap(G.msg, w).slice(0, 3).forEach((l, i) => txt(l, x, yy + i * 10, C.oranje));
+  const by = y + h - 16;
+  btn(x, by, 52, 16, 'UITLEG', openUitleg);
+  btn(x + 54, by, 52, 16, 'MENU', askStop);
+  speaker(x + w - 14, by + 1);
+}
+
+function drawTop(x, y, w) {
+  ctx.drawImage(SPR[G.turn], x, y);
+  txt(turnLabel(), x + 18, y + 4, C.wit, F_MED);
+  if (timed()) txt(mmss(G.time), x + w, y + 4, C.geel, F_MED, 'right');
+  txt(modeLabel(), x, y + 18, timed() ? C.oranje : C.grijs);
+  const s1 = String(count(1)), s2 = String(count(-1));
+  txt('WIT ' + s1 + '  ZWART ' + s2, x + w, y + 18, C.lgrijs, F_SM, 'right');
+}
+
+function drawBottom(x, y, w) {
+  if (G.msg) wrap(G.msg, w).slice(0, 2).forEach((l, i) => txt(l, x + w / 2, y + i * 10, C.oranje, F_SM, 'center'));
+  const by = y + 22;
+  btn(x, by, 70, 18, 'UITLEG', openUitleg);
+  btn(x + 74, by, 70, 18, 'MENU', askStop);
+  speaker(x + w - 15, by + 2);
+}
+
+function sqXY(i) { return [BX + (i % 10) * 16, BY + ((i / 10) | 0) * 16]; }
+
+function drawBoard() {
+  rect(BX - 3, BY - 3, 166, 166, C.rand);
+  rect(BX - 2, BY - 2, 164, 164, C.randL);
+  rect(BX - 1, BY - 1, 162, 162, C.bg);
+  const last = G.last, anim = G.anim;
+  for (let y = 0; y < 10; y++) for (let x = 0; x < 10; x++) {
+    const i = y * 10 + x, dark = (x + y) & 1;
+    let col = dark ? C.donker : C.licht;
+    if (dark && last && (i === last.from || i === last.to)) col = C.laatst;
+    rect(BX + x * 16, BY + y * 16, 16, 16, col);
+  }
+  // Stenen die moeten slaan: oranje knipperend kader
+  const human = !G.over && !anim && !G.think && isHuman(G.turn);
+  if (human && G.legal.length && G.legal[0].caps.length && G.sel < 0 && blink) {
+    for (const f of new Set(G.legal.map((m) => m.from))) { const [sx, sy] = sqXY(f); box(sx, sy, C.oranje); }
+  }
+  // stenen
+  const capSet = anim && anim.m.caps.length ? new Set(anim.m.caps.slice(0, Math.max(0, anim.step + 1))) : null;
+  for (let i = 0; i < 100; i++) {
+    const p = G.board[i];
+    if (!p) continue;
+    if (anim && i === anim.m.from) continue;
+    if (capSet && capSet.has(i) && blink) continue;
+    const [sx, sy] = sqXY(i);
+    ctx.drawImage(SPR[p], sx + 1, sy + 1);
+  }
+  // Selectie en mogelijke volgende vakjes
+  if (G.sel >= 0) {
+    const [sx, sy] = sqXY(G.sel); box(sx, sy, C.geel);
+    for (const s of G.prefix) { const [px, py] = sqXY(s); rect(px + 6, py + 6, 4, 4, C.geel); }
+    const k = G.prefix.length, nx = new Set(G.cands.map((m) => m.path[k]).filter((v) => v !== undefined));
+    for (const s of nx) { const [px, py] = sqXY(s); rect(px + 5, py + 5, 6, 6, C.bg); rect(px + 6, py + 6, 4, 4, C.groen); }
+  }
+  if (anim) {
+    const m = anim.m, k = Math.min(m.path.length - 1, Math.floor(anim.t / STEP)), f = Math.min(1, (anim.t - k * STEP) / STEP);
+    const a = k === 0 ? m.from : m.path[k - 1], b = m.path[k];
+    const [ax, ay] = sqXY(a), [bx, by] = sqXY(b);
+    ctx.drawImage(SPR[anim.piece], Math.round(ax + (bx - ax) * f) + 1, Math.round(ay + (by - ay) * f) + 1);
+  }
+  if (keyMode && scene === 'game' && !overlay) {
+    const [kx, ky] = sqXY(G.cy * 10 + G.cx);
+    const c = C.blauw;
+    rect(kx, ky, 4, 1, c); rect(kx, ky, 1, 4, c); rect(kx + 12, ky, 4, 1, c); rect(kx + 15, ky, 1, 4, c);
+    rect(kx, ky + 15, 4, 1, c); rect(kx, ky + 12, 1, 4, c); rect(kx + 12, ky + 15, 4, 1, c); rect(kx + 15, ky + 12, 1, 4, c);
+  }
+}
+function box(x, y, c) { rect(x, y, 16, 1, c); rect(x, y + 15, 16, 1, c); rect(x, y, 1, 16, c); rect(x + 15, y, 1, 16, c); }
+
+function drawUitleg() {
+  const cw = cv.width, ch = cv.height;
+  const w = Math.min(cw - 8, 340), h = ch - 8, x = Math.floor((cw - w) / 2), y = 4;
+  frame(x, y, w, h, C.lijn, '#0b0b0b');
+  txt('UITLEG', x + 8, y + 7, C.geel, F_MED);
+  btn(x + w - 18, y + 4, 14, 14, 'X', closeUitleg);
+  const per = Math.max(4, Math.floor((h - 50) / 10));
+  const pages = uitlegPages(w - 16, per);
+  uPage = Math.max(0, Math.min(uPage, pages.length - 1));
+  pages[uPage].forEach((l, i) => { if (l) txt(l.s, x + 8, y + 24 + i * 10, l.c); });
+  const by = y + h - 20;
+  if (pages.length > 1) {
+    btn(x + 8, by, 18, 14, '<', () => { uPage--; dirty = true; }, { dis: uPage === 0 });
+    txt((uPage + 1) + '/' + pages.length, x + 40, by + 4, C.grijs, F_SM, 'center');
+    btn(x + 54, by, 18, 14, '>', () => { uPage++; dirty = true; }, { dis: uPage >= pages.length - 1 });
+  }
+  btn(x + w - 72, by, 64, 14, 'SLUITEN', closeUitleg, { on: true });
+}
+
+function drawOver() {
+  const cw = cv.width, ch = cv.height, w = 164, h = 92, x = Math.floor((cw - w) / 2), y = Math.floor((ch - h) / 2);
+  frame(x - 1, y - 1, w + 2, h + 2, C.bg, C.bg);
+  frame(x, y, w, h, C.geel, '#111111');
+  const o = G.over;
+  let title, sub, col = C.geel;
+  if (o.winner === 0) {
+    title = 'REMISE'; sub = o.reason === 'herhaling' ? 'Dezelfde stand kwam 3 keer terug.' : 'Al 50 zetten alleen met dammen.';
+  } else if (vsCpu()) {
+    if (o.winner === 1) { title = 'JIJ WINT!'; col = C.groen; sub = o.reason === 'vast' ? 'De computer kan niet meer zetten.' : 'Alle zwarte stenen zijn weg.'; }
+    else { title = 'HELAAS!'; col = C.roze; sub = o.reason === 'vast' ? 'Je kunt niet meer zetten.' : 'Al jouw stenen zijn weg.'; }
+  } else {
+    title = (o.winner === 1 ? 'WIT' : 'ZWART') + ' WINT!'; col = C.groen;
+    sub = o.reason === 'vast' ? (o.winner === 1 ? 'Zwart' : 'Wit') + ' kan niet meer zetten.' : 'Alle stenen van ' + (o.winner === 1 ? 'zwart' : 'wit') + ' zijn weg.';
+  }
+  txt(title, x + w / 2, y + 8, col, F_BIG, 'center');
+  let yy = y + 30;
+  wrap(sub, w - 12).slice(0, 2).forEach((l) => { txt(l, x + w / 2, yy, C.wit, F_SM, 'center'); yy += 10; });
+  if (o.secs) {
+    txt('JOUW TIJD ' + mmss(o.secs), x + w / 2, yy + 2, C.geel, F_MED, 'center');
+    if (o.newRecord) txt('Nieuw record!', x + w / 2, yy + 13, C.mint, F_SM, 'center');
+  } else txt(modeLabel(), x + w / 2, yy + 2, C.grijs, F_SM, 'center');
+  const by = y + h - 20;
+  btn(x + 8, by, 72, 14, 'NOG EENS', newGame, { on: true, focus: keyMode });
+  btn(x + w - 80, by, 72, 14, 'MENU', toMenu);
+}
+
+function drawStop() {
+  const cw = cv.width, ch = cv.height, w = 150, h = 58, x = Math.floor((cw - w) / 2), y = Math.floor((ch - h) / 2);
+  frame(x - 1, y - 1, w + 2, h + 2, C.bg, C.bg);
+  frame(x, y, w, h, C.lijn, '#111111');
+  txt('STOPPEN?', x + w / 2, y + 7, C.geel, F_MED, 'center');
+  txt('Dit potje is dan voorbij.', x + w / 2, y + 20, C.wit, F_SM, 'center');
+  btn(x + 8, y + h - 20, 64, 14, 'JA, STOP', toMenu, { focus: keyMode && stopFocus === 0 });
+  btn(x + w - 72, y + h - 20, 64, 14, 'NEE', () => { overlay = null; dirty = true; }, { on: true, focus: keyMode && stopFocus === 1 });
+}
+
+function askStop() { if (G && G.over) { toMenu(); return; } overlay = 'stop'; stopFocus = 1; dirty = true; }
+function toMenu() { scene = 'menu'; overlay = null; G = null; menuFocus = 2; dirty = true; }
+
+// ---- Spel-loop ----
+let lastSec = -1;
+function update(dt) {
+  blinkT += dt;
+  if (blinkT >= 0.25) { blinkT -= 0.25; blink = !blink; if (scene === 'game') dirty = true; }
+  if (scene !== 'game' || !G) return;
+  if (G.msgT > 0) { G.msgT -= dt; if (G.msgT <= 0) { G.msg = ''; dirty = true; } }
+  if (overlay) return; // uitleg of stopvraag: het spel (en het klokje) staat stil
+  if (timed() && !G.over && !G.anim && !G.think && G.turn === 1) {
+    G.time += dt;
+    const s = Math.floor(G.time);
+    if (s !== lastSec) { lastSec = s; dirty = true; }
+  }
+  if (G.anim) {
+    const a = G.anim;
+    a.t += dt;
+    const k = Math.floor(a.t / STEP);
+    if (k !== a.step && k < a.m.path.length) { a.step = k; if (a.m.caps.length && k > 0) SFX.slag(); }
+    if (a.t >= a.m.path.length * STEP) { if (a.m.caps.length) SFX.slag(); finishMove(); }
+    dirty = true;
+  }
+}
+
+// ---- Invoer ----
+function toGamePx(e) {
+  const r = cv.getBoundingClientRect();
+  return [(e.clientX - r.left) / r.width * cv.width, (e.clientY - r.top) / r.height * cv.height];
+}
+cv.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  audioInit();
+  keyMode = false;
+  const [x, y] = toGamePx(e);
+  for (let i = hits.length - 1; i >= 0; i--) {
+    const h = hits[i];
+    if (x >= h.x && x < h.x + h.w && y >= h.y && y < h.y + h.h) { h.act(); dirty = true; return; }
+  }
+  if (scene === 'game' && !overlay && G) {
+    const bx = Math.floor((x - BX) / 16), by = Math.floor((y - BY) / 16);
+    if (inB(bx, by)) { G.cx = bx; G.cy = by; tapSquare(by * 10 + bx); }
+  }
+  dirty = true;
+});
+
+addEventListener('keydown', (e) => {
+  audioInit();
+  const k = e.key;
+  if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '].includes(k)) e.preventDefault();
+  if (k === 'm' || k === 'M') { toggleMute(); return; }
+  keyMode = true; dirty = true;
+  if (overlay === 'uitleg') {
+    if (k === 'ArrowLeft') uPage = Math.max(0, uPage - 1);
+    else if (k === 'ArrowRight') uPage++;
+    else if (['Escape', 'u', 'U', 'Enter', ' '].includes(k)) closeUitleg();
+    return;
+  }
+  if (overlay === 'stop') {
+    if (k === 'ArrowLeft' || k === 'ArrowRight') stopFocus = 1 - stopFocus;
+    else if (k === 'Enter' || k === ' ') { if (stopFocus === 0) toMenu(); else overlay = null; }
+    else if (k === 'Escape' || k === 'n' || k === 'N') overlay = null;
+    else if (k === 'j' || k === 'J') toMenu();
+    return;
+  }
+  if (overlay === 'over') {
+    if (k === 'Enter' || k === ' ') newGame();
+    else if (k === 'Escape') toMenu();
+    else if (k === 'u' || k === 'U') openUitleg();
+    return;
+  }
+  if (k === 'u' || k === 'U') { openUitleg(); return; }
+  if (scene === 'menu') {
+    const rows = vsCpu() ? [0, 1, 2, 3] : [0, 2, 3];
+    let ri = rows.indexOf(menuFocus); if (ri < 0) ri = 0;
+    if (k === 'ArrowUp') menuFocus = rows[(ri + rows.length - 1) % rows.length];
+    else if (k === 'ArrowDown') menuFocus = rows[(ri + 1) % rows.length];
+    else if (k === 'ArrowLeft' || k === 'ArrowRight') {
+      const d = k === 'ArrowLeft' ? -1 : 1;
+      if (menuFocus === 0) setOpt('tegen', vsCpu() ? 'vriend' : 'cpu');
+      else if (menuFocus === 1) setOpt('niveau', Math.max(1, Math.min(3, opts.niveau + d)));
+    } else if (k === 'Enter' || k === ' ') {
+      if (menuFocus === 3) openUitleg(); else newGame();
+    }
+    return;
+  }
+  if (scene === 'game' && G) {
+    if (k === 'Escape') { askStop(); return; }
+    if (k === 'ArrowUp') G.cy = Math.max(0, G.cy - 1);
+    else if (k === 'ArrowDown') G.cy = Math.min(9, G.cy + 1);
+    else if (k === 'ArrowLeft') G.cx = Math.max(0, G.cx - 1);
+    else if (k === 'ArrowRight') G.cx = Math.min(9, G.cx + 1);
+    else if (k === 'Enter' || k === ' ') tapSquare(G.cy * 10 + G.cx);
+  }
+});
+
+// ---- Start ----
+layout();
+PF.fonts(['Press Start 2P', 'Tiny5']).then(() => { uCache.w = 0; dirty = true; PF.loop(update, { fps: 30, draw }); });
+</script>
+</body>
+</html>

@@ -1,0 +1,1467 @@
+<!doctype html>
+<!-- Pixelfart · Marionetten · © 2026 NAT · code: GPL-3.0-or-later · graphics & geluid: CC BY-SA 4.0 -->
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Marionetten</title>
+<script type="application/json" id="pixelfart">
+{
+	"title": "Marionetten",
+	"code": "MRNTN",
+	"version": "0.2.0",
+	"description": "Marionetten lopen altijd rechtdoor, zelfs een sloot in! Geef ze slimme opdrachten en breng genoeg van ze veilig naar de poppenkast.",
+	"categories": ["Puzzel", "Strategie", "Rustig"],
+	"age": "6+",
+	"author": "NAT",
+	"changelog": "Klimmen, trap bouwen en duwen erbij, plus stenen, ijs, molens, vogels en tijdslimiet. 13 intro-levels (over te slaan) en 10 echte puzzels, ook grote levels om door te scrollen.",
+	"score": { "order": "desc", "label": "punten" }
+}
+</script>
+<style>
+	html, body { margin: 0; height: 100%; background: #000; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; }
+	body { display: grid; place-items: center; }
+	canvas { image-rendering: pixelated; }
+</style>
+</head>
+<body>
+<canvas id="game" width="320" height="180" aria-label="Marionetten, een puzzelspel"></canvas>
+<script>
+// Pixelfart-platformbrug: op pixelfart.nl de echte SDK, los geopend deze eenvoudige vervanging.
+const PF = window.Pixelfart || (() => {
+  const onP = [], onR = [];
+  document.addEventListener('visibilitychange', () => (document.hidden ? onP : onR).forEach((f) => f()));
+  const note = (t) => { // testmelding bovenin; alleen los geopend, nooit op de site
+    let n = document.getElementById('pf-test');
+    if (!n) {
+      n = document.createElement('div'); n.id = 'pf-test'; n.title = 'Klik om te verbergen';
+      n.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:99;padding:4px 8px;background:#ffcf4a;color:#000;'
+        + 'font:12px/1.4 monospace;text-align:center;cursor:pointer';
+      n.onclick = () => n.remove(); document.body.appendChild(n);
+    }
+    n.textContent = t;
+  };
+  const intro = () => note('TESTVERSIE · Topscores en pixelfonts werken pas als de game op pixelfart.nl staat. '
+    + 'Klaar? Stuur dit HTML-bestand naar Pixelfart. (klik om te verbergen)');
+  if (document.body) intro(); else addEventListener('DOMContentLoaded', intro);
+  return {
+    inSite: false,
+    get paused() { return document.hidden; },
+    fit(cv, o = {}) {
+      const go = () => {
+        let s = Math.min(innerWidth / cv.width, innerHeight / cv.height);
+        if (o.mode === 'integer' && s >= 1) s = Math.floor(s);
+        cv.style.width = Math.floor(cv.width * s) + 'px'; cv.style.height = Math.floor(cv.height * s) + 'px';
+      };
+      cv.style.imageRendering = 'pixelated'; addEventListener('resize', go); go(); return go;
+    },
+    loop(update, o = {}) {
+      let last = 0, raf = 0, on = true; const gap = 1000 / (o.fps || 60) - 1;
+      const frame = (t) => {
+        raf = 0; if (!on || document.hidden) return; raf = requestAnimationFrame(frame);
+        if (last && t - last < gap) return;
+        const dt = last ? Math.min((t - last) / 1000, 0.1) : 0; last = t; update(dt); if (o.draw) o.draw();
+      };
+      const go = () => { if (!raf && on && !document.hidden) { last = 0; raf = requestAnimationFrame(frame); } };
+      onR.push(go); go();
+      return { stop() { on = false; cancelAnimationFrame(raf); raf = 0; }, start() { on = true; go(); } };
+    },
+    onPause: (f) => onP.push(f), onResume: (f) => onR.push(f),
+    fonts: () => Promise.resolve(),
+    text: (c, s, x, y) => c.fillText(s, Math.round(x), Math.round(y)),
+    topscores() {}, // los geopend is er geen topscorelijst
+    score(n) { note('TESTVERSIE · Score ' + Math.floor(n) + ': online vraagt de site nu om 3 letters voor de topscorelijst.'); },
+    back() { note('TESTVERSIE · Online ga je nu terug naar pixelfart.nl.'); },
+    store: {
+      get(k, d) { try { const v = localStorage.getItem('pf:' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+      set(k, v) { try { localStorage.setItem('pf:' + k, JSON.stringify(v)); } catch (e) {} },
+    },
+  };
+})();
+
+// ===================================================================
+// Marionetten
+// ===================================================================
+const cv = document.getElementById('game');
+const ctx = cv.getContext('2d');
+ctx.imageSmoothingEnabled = false;
+
+const W = 320, H = 180, WH = 144, ROWS = 18;
+const HOP_VY = -2.0, HOP_VX = 0.5, GEY_VY = -3.6, GEY_VX = 0.8, GRAV = 0.09, TERM = 2.2, FLOAT = 0.5;
+const SAFE_FALL = 50, TOWER_MAX = 6, BODY = 11, BRICKS = 12;
+// materialen: 0 lucht, 1 aarde, 2 staal, 3 lava, 4 water, 5 brug, 6 kist, 7 traptree, 8 ijs
+const DIGGABLE = (v) => v === 1 || v === 7;
+const HARD = (v) => v === 2 || v === 5 || v === 6 || v === 8;
+
+const C = {
+  black: '#000000', white: '#f2f2f2', lgray: '#bdbdbd', gray: '#8a8a8a', line: '#6a6a6a', dgray: '#2a2a2a',
+  green: '#5dde7a', blue: '#6ec9ff', yellow: '#ffcf4a', pink: '#ff5c8a', purple: '#c9a6ff', orange: '#ff9a4a', mint: '#9be3d0',
+  sky: '#0e1426', hill: '#18213b', hill2: '#212c4d', dirt: '#8a5a34', dirt2: '#6b4226', dirt3: '#a8703f', grass2: '#3fae5a',
+  steel3: '#4a4a4a', water: '#2f6fcf', lava: '#e8481f', skin: '#f2c49b', pants: '#3d6fd1', wood: '#b07a44', hud: '#141414',
+  brick: '#c8693a', brick2: '#9a4a26', ice: '#bfefff', ice2: '#8fd6ee',
+};
+const F_BIG = '16px "Press Start 2P", monospace';
+const F_8 = '8px "Press Start 2P", monospace';
+const F_UI = '8px "Silkscreen", monospace';
+const F_TX = '8px "Tiny5", monospace';
+
+function txt(s, x, y, col, font = F_TX, align = 'left') {
+  ctx.font = font; ctx.fillStyle = col; ctx.textAlign = align; ctx.textBaseline = 'top';
+  PF.text(ctx, s, x, y);
+}
+function rect(x, y, w, h, col) { ctx.fillStyle = col; ctx.fillRect(Math.round(x), Math.round(y), w, h); }
+function box(x, y, w, h, bg, border) { rect(x, y, w, h, border); rect(x + 1, y + 1, w - 2, h - 2, bg); }
+function dither(x, y, w, h, col) { // 50% blokjespatroon: "uitgeschakeld" zonder doorzichtigheid
+  ctx.fillStyle = col;
+  for (let j = 0; j < h; j++) for (let i = (j & 1); i < w; i += 2) ctx.fillRect(x + i, y + j, 1, 1);
+}
+
+// ---------- sprites (tekst-pixelart, kijkt naar rechts) ----------
+const POSES = {
+  walk0: ['..HHH..', '.HHHHH.', '..SSK..', '..SSS..', '.BBBBB.', '.SBBBS.', '..BBB..', '..PPP..', '.PP.PP.', '.P...P.', '.K...KK'],
+  walk1: ['..HHH..', '.HHHHH.', '..SSK..', '..SSS..', '..BBB..', '..BBS..', '..BBB..', '..PPP..', '..PPP..', '...P...', '...KK..'],
+  stop:  ['..HHH..', '.HHHHH.', '..SSK..', '..SSS..', 'SBBBBBS', '..BBB..', '..BBB..', '..PPP..', '..P.P..', '..P.P..', '.KK.KK.'],
+  up:    ['S.HHH.S', 'BHHHHHB', '.BSSKB.', '..SSS..', '..BBB..', '..BBB..', '..BBB..', '..PPP..', '..P.P..', '..P.P..', '..K.K..'],
+  flail: ['S.HHH.S', 'BHHHHHB', '.BSSKB.', '..SSS..', '..BBB..', '..BBB..', '..BBB..', '..PPP..', '.P...P.', 'P.....P', 'K.....K'],
+  give:  ['..HHH.S', '.HHHHHB', '..SSKB.', '..SSS..', '.BBBB..', '.SBBB..', '..BBB..', '..PPP..', '..P.P..', '..P.P..', '.KK.KK.'],
+  boost: ['.......', '.......', '.......', '..HHH..', '.HHHHH.', '..SSK..', '.BBBBSS', '.BBBB..', '.PPPP..', '.P..P..', '.KK.KK.'],
+  dig0:  ['.......', '..HHH..', '.HHHHH.', '..SSK..', '.BBBSS.', '.BBB.W.', '.BBB.W.', '..PP.W.', '..P.PWW', '..P.PWW', '.KK.KK.'],
+  dig1:  ['.......', '..HHH..', '.HHHHH.', '..SSKW.', '.BBBSW.', '.BBB.W.', '.BBB.WW', '..PP.WW', '..P.P..', '..P.P..', '.KK.KK.'],
+  bore0: ['..HHH..', '.HHHHH.', '..SSK.W', '..SSSWW', '.BBBSSW', '.BBB...', '..BBB..', '..PPP..', '..P.P..', '..P.P..', '.KK.KK.'],
+  bore1: ['..HHH..', '.HHHHH.', '..SSK..', '..SSS..', '.BBBSSW', '.BBB.WW', '..BBB.W', '..PPP..', '..P.P..', '..P.P..', '.KK.KK.'],
+  climb0: ['..HHH.S', '.HHHHHB', '..SSKB.', '..SSS..', '..BBB..', '..BBBS.', '..BBB..', '..PPP..', '..P.PP.', '..P....', '..KK...'],
+  climb1: ['..HHH..', '.HHHHH.', '..SSK.S', '..SSSB.', '..BBBB.', '..BBB..', '..BBB..', '..PPP..', '..PP.P.', '.....P.', '....KK.'],
+  push0: ['...HHH.', '..HHHHH', '...SSK.', '...SSS.', '..BBBSS', '.BBBB..', '.BBB...', '.PPP...', '.P.P...', 'P..P...', 'K..KK..'],
+  push1: ['...HHH.', '..HHHHH', '...SSK.', '...SSS.', '..BBBSS', '.BBBB..', '.BBB...', '.PPP...', '.PP....', '.P.P...', 'KK.KK..'],
+  build: ['.......', '.......', '..HHH..', '.HHHHH.', '..SSK..', '..SSS..', '.BBBBS.', '.BBBB.T', '.PPPP..', '.P..P..', '.KK.KK.'],
+};
+// liggend (voor de brug): de "up"-houding een kwartslag gedraaid, hoofd naar rechts
+POSES.lie = (() => {
+  const s = POSES.up, h = s.length, w = s[0].length, out = [];
+  for (let y = 0; y < w; y++) { let row = ''; for (let x = 0; x < h; x++) row += s[h - 1 - x][y]; out.push(row); }
+  return out;
+})();
+const UMB_BIG = ['...UUU...', '.UUUUUUU.', 'UUUUUUUUU', 'U...W...U', '....W....'];
+const UMB_SMALL = ['..UUU..', '.UUUUU.', 'UUUUUUU', '...W...'];
+const DOG = {
+  a: ['........RR.', '.......RRRR', 'R......RRKR', '.RRRRRRRRR.', '.RRRRRRRR..', '.R.R...R.R.', '.K.K...K.K.'],
+  b: ['........RR.', '.......RRRR', '.R.....RRKR', 'RRRRRRRRRR.', '.RRRRRRRR..', '..R.R.R.R..', '..K.K.K.K..'],
+  sit: ['...........', '.......RR..', '......RRRR.', '......RKRR.', '...RRRRRR..', '.RRRRRRRR..', '.KK..KK....'],
+};
+const CRATE = ['DDDDDDDD', 'DOOOOOOD', 'DODOODOD', 'DOODDOOD', 'DOODDOOD', 'DODOODOD', 'DOOOOOOD', 'DDDDDDDD'];
+const BIRD = {
+  a: ['.w.......', '..w......', '..wwwwwy.', '...www...', '.........'],
+  b: ['.........', '.........', '..wwwwwy.', '..w.ww...', '.w.......'],
+};
+const HATS = [C.pink, C.green, C.orange, C.blue, C.purple];
+const basePal = { S: C.skin, K: C.dgray, B: C.yellow, P: C.pants, W: C.lgray, U: C.purple, R: C.dirt3, T: C.brick,
+  D: C.dirt2, O: C.wood, w: C.white, y: C.orange };
+const spriteCache = new Map();
+function sprite(rows, flip, hat = C.pink) {
+  const key = rows.join('') + flip + hat;
+  let c = spriteCache.get(key);
+  if (c) return c;
+  const h = rows.length, w = rows[0].length;
+  c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d');
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const ch = rows[y][flip ? w - 1 - x : x];
+    const col = ch === 'H' ? hat : basePal[ch];
+    if (col) { g.fillStyle = col; g.fillRect(x, y, 1, 1); }
+  }
+  spriteCache.set(key, c);
+  return c;
+}
+function blit(rows, x, y, flip, hat, scale = 1) {
+  const s = sprite(rows, flip, hat);
+  ctx.drawImage(s, Math.round(x), Math.round(y), s.width * scale, s.height * scale);
+}
+
+// ---------- opdrachten ----------
+const SK = ['stop', 'para', 'voet', 'graaf', 'boor', 'klim', 'trap', 'duw'];
+const SKN = { stop: 'STOP', para: 'PARAPLU', voet: 'VOETJE', graaf: 'GRAAF', boor: 'BOOR', klim: 'KLIM', trap: 'TRAP', duw: 'DUW' };
+const INTRO = { stop: 1, para: 2, voet: 3, graaf: 5, boor: 6, klim: 7, trap: 8, duw: 9 }; // level-index waarin de knop "aan" gaat
+
+// ---------- levels ----------
+// ops: [teken, kolom0, rij0, kolom1, rij1] in blokken van 8x8, of met 'px' erachter in pixels.
+// # aarde  X staal  w water  l lava  i ijs  . lucht
+// S kist (start)  E poppenkast  G geisers  D honden  K kisten  R stenen [k,r,periode,start]  M molens  V vogels [k,r,k0,k1]
+const INTRO_COUNT = 13;
+const LEVELS = [
+  // ---------------- intro ----------------
+  { name: 'Op mars', count: 6, need: 100, dir: -1, skills: {},
+    text: ['Marionetten lopen altijd rechtdoor.', 'Bij een muur keren ze om.', 'Nu hoef je nog niets te doen: kijk maar!'],
+    hint: 'Kijk maar: ze vinden de poppenkast vanzelf.',
+    ops: [['#', 0, 14, 39, 17], ['X', 0, 9, 1, 13], ['X', 38, 9, 39, 13]], S: [16, 11], E: [33, 13] },
+  { name: 'Halt!', count: 10, need: 90, dir: 1, skills: { stop: 1 },
+    text: ['Oei, een sloot! Marionetten lopen er', 'zo in. Kies STOP en tik op de voorste.', 'Die blijft staan en de rest keert om.'],
+    hint: 'Kies STOP (toets 1) en tik op de voorste marionet.',
+    ops: [['#', 0, 12, 26, 17], ['#', 34, 12, 39, 17], ['w', 27, 15, 33, 17], ['X', 0, 6, 1, 11]], S: [14, 8], E: [4, 11] },
+  { name: 'Paraplu', count: 10, need: 90, dir: 1, skills: { para: 1 },
+    text: ['Die afgrond is veel te diep!', 'Een marionet met PARAPLU blijft staan', 'en geeft iedereen die langsloopt een', 'paraplu. Daarmee zweven ze veilig naar beneden.'],
+    hint: 'Kies PARAPLU en tik op een marionet vóór de rand.',
+    ops: [['#', 0, 6, 18, 17], ['#', 19, 16, 39, 17], ['X', 38, 10, 39, 15]], S: [4, 3], E: [34, 15] },
+  { name: 'Een voetje', count: 10, need: 90, dir: 1, skills: { voet: 1 },
+    text: ['Die muur is te hoog om op te stappen.', 'Een marionet met VOETJE gaat bij de muur', 'staan en tilt iedereen die langskomt omhoog.'],
+    hint: 'Kies VOETJE en tik op een marionet vlak bij de muur.',
+    ops: [['#', 0, 13, 23, 17], ['#', 24, 11, 39, 17], ['X', 0, 8, 1, 12]], S: [6, 10], E: [34, 10] },
+  { name: 'Acrobaten', count: 15, need: 50, dir: 1, skills: { voet: 1 },
+    text: ['Geef je VOETJE op vlakke grond, dan', 'klimmen de anderen erop: een toren!', 'Tik op de toren en hij valt om als brug.', 'Hoe hoger de toren, hoe langer de brug.'],
+    hint: 'VOETJE vlak voor de sloot. Tik daarna op de toren.',
+    ops: [['#', 0, 12, 17, 17], ['#', 23, 12, 39, 17], ['w', 18, 15, 22, 17], ['X', 0, 6, 1, 11]], S: [5, 9], E: [34, 11] },
+  { name: 'Graven', count: 10, need: 90, dir: 1, skills: { graaf: 1 },
+    text: ['Opgesloten tussen twee stalen muren.', 'Een marionet met GRAAF graaft recht', 'naar beneden. Door staal kan hij niet.'],
+    hint: 'Kies GRAAF en tik op een marionet.',
+    ops: [['#', 0, 13, 39, 17], ['X', 6, 4, 7, 9], ['X', 32, 4, 33, 9], ['#', 8, 8, 31, 9]], S: [12, 5], E: [37, 12] },
+  { name: 'Boren', count: 10, need: 90, dir: 1, skills: { boor: 1 },
+    text: ['Een hele berg in de weg!', 'Een marionet met BOOR hakt een tunnel', 'recht vooruit, dwars door de aarde.'],
+    hint: 'Kies BOOR en tik op een marionet.',
+    ops: [['#', 0, 13, 39, 17], ['#', 20, 6, 24, 12], ['#', 19, 9, 19, 12], ['#', 25, 10, 25, 12], ['X', 0, 8, 1, 12]], S: [5, 10], E: [34, 12] },
+  { name: 'Klimmen', count: 6, need: 100, dir: 1, skills: { klim: 6 },
+    text: ['Een stalen muur, veel te hoog.', 'Een marionet met KLIM klimt overal', 'tegenop en loopt daarna gewoon verder.', 'Dat blijft hij de rest van het level kunnen.'],
+    hint: 'Geef elke marionet KLIM.',
+    ops: [['#', 0, 13, 39, 17], ['X', 0, 8, 1, 12], ['X', 22, 9, 23, 12]], S: [5, 10], E: [34, 12] },
+  { name: 'Een trap', count: 10, need: 90, dir: 1, skills: { trap: 1 },
+    text: ['Een sloot en geen brug.', 'Een marionet met TRAP bouwt 12 treden', 'schuin omhoog en loopt dan verder.', 'Begin vlak voor de rand!'],
+    hint: 'Kies TRAP en tik op een marionet vlak voor de sloot.',
+    ops: [['#', 0, 12, 19, 17], ['#', 22, 12, 39, 17], ['w', 20, 14, 21, 17], ['X', 0, 6, 1, 11]], S: [5, 9], E: [34, 11] },
+  { name: 'Duwen', count: 10, need: 90, dir: 1, skills: { duw: 1 },
+    text: ['Er staat een kist in de weg.', 'Een marionet met DUW duwt hem vooruit.', 'Valt de kist in de sloot, dan kun je', 'eroverheen lopen.'],
+    hint: 'Kies DUW en tik op een marionet.',
+    ops: [['#', 0, 12, 39, 17], ['w', 26, 12, 26, 12], ['X', 0, 6, 1, 11]], S: [5, 9], E: [34, 11], K: [[18, 11]] },
+  { name: 'De geiser', count: 10, need: 80, dir: 1, skills: { para: 1 },
+    text: ['Een geiser! Af en toe spuit hij omhoog', 'en lanceert wie er net op staat.', 'Naar rechts kom je boven... maar wie naar', 'links vliegt, valt diep. Bedenk iets!'],
+    hint: 'Wie een paraplu heeft, overleeft elke val.',
+    ops: [['#', 0, 13, 39, 17], ['X', 0, 8, 1, 12], ['#', 23, 6, 39, 7], ['X', 23, 8, 23, 12]], S: [4, 10], E: [36, 5], G: [[20, 12]] },
+  { name: 'Waf!', count: 10, need: 90, dir: 1, skills: { para: 1 },
+    text: ['Een waakhond! Marionetten schrikken', 'ervan en keren om. Maar de hond is', 'zelf weer bang voor paraplu\'s...'],
+    hint: 'Honden rennen weg voor een paraplu.',
+    ops: [['#', 0, 13, 39, 17], ['X', 0, 8, 1, 12], ['X', 38, 8, 39, 12]], S: [4, 10], E: [35, 12], D: [[22, 12]] },
+  { name: 'Samen sterk', count: 20, need: 55, dir: 1, skills: { stop: 1, para: 1, voet: 2 },
+    text: ['Nu alles door elkaar: een diepe val,', 'een lavaput en een hoge muur.', 'Gebruik wat je geleerd hebt.', 'Tip: met P zet je het spel op pauze.'],
+    hint: 'Eerst zweven, dan een brug, dan een voetje.',
+    ops: [['#', 0, 5, 9, 17], ['#', 10, 13, 19, 17], ['l', 20, 14, 24, 17], ['#', 25, 13, 30, 17], ['#', 31, 11, 39, 17]], S: [3, 2], E: [36, 10] },
+
+  // ---------------- de echte levels (geen hints) ----------------
+  { name: 'Volgorde', count: 10, need: 90, dir: 1, skills: { para: 1, graaf: 1 },
+    ops: [['#', 0, 16, 39, 17], ['X', 0, 12, 1, 15], ['X', 6, 2, 7, 7], ['X', 32, 2, 33, 7], ['#', 8, 6, 31, 7]], S: [12, 3], E: [36, 15] },
+  { name: 'Vrachtje', count: 10, need: 80, dir: 1, skills: { duw: 1, para: 1 },
+    ops: [['#', 0, 5, 19, 17], ['#', 20, 15, 39, 17], ['w', 20, 14, 20, 14], ['#', 21, 14, 39, 14], ['X', 38, 10, 39, 13]], S: [4, 2], E: [35, 13], K: [[15, 4]] },
+  { name: 'Trap op trap', count: 10, need: 90, dir: 1, skills: { trap: 2 },
+    ops: [['#', 0, 13, 39, 17], ['X', 0, 8, 1, 12], ['X', 26, 9, 39, 12]], S: [5, 10], E: [35, 8] },
+  { name: 'Spiegelglad', count: 10, need: 90, dir: 1, skills: { voet: 1, trap: 1 },
+    ops: [['#', 0, 12, 25, 17], ['i', 12, 12, 25, 12], ['w', 26, 12, 27, 17], ['#', 28, 12, 39, 17], ['X', 0, 6, 1, 11]], S: [4, 9], E: [35, 11] },
+  { name: 'Steenslag', count: 12, need: 75, dir: 1, skills: { para: 1, stop: 1 },
+    ops: [['#', 0, 8, 21, 17], ['X', 5, 0, 21, 1], ['#', 22, 16, 39, 17], ['X', 38, 12, 39, 15]], S: [2, 5], E: [35, 15],
+    R: [[9, 1, 50, 0], [13, 1, 64, 20], [17, 1, 44, 35]] },
+  { name: 'Hondenbaan', count: 15, need: 80, dir: 1, cols: 56, skills: { para: 1, voet: 1, boor: 1, graaf: 2, klim: 1, stop: 1 },
+    ops: [['#', 0, 13, 55, 17], ['X', 0, 8, 1, 12], ['#', 30, 11, 55, 12], ['#', 38, 5, 43, 10], ['X', 54, 6, 55, 10]], S: [4, 10], E: [51, 10], D: [[20, 12]] },
+  { name: 'Wieken', count: 12, need: 75, dir: 1, cols: 56, time: 75, skills: { trap: 2, voet: 2, stop: 1, para: 1 },
+    ops: [['#', 0, 13, 55, 17], ['X', 0, 8, 1, 12], ['X', 54, 8, 55, 12]], S: [4, 10], E: [51, 12], M: [[22, 12], [36, 12]] },
+  { name: 'Vogelvrij', count: 10, need: 80, dir: 1, cols: 50, skills: { graaf: 1, para: 2, stop: 1, trap: 1 },
+    ops: [['#', 0, 4, 24, 17], ['#', 25, 4, 31, 5], ['.', 16, 7, 24, 9], ['#', 25, 10, 26, 17], ['#', 27, 16, 49, 17], ['X', 48, 10, 49, 15], ['X', 0, 0, 1, 3]],
+    S: [3, 1], E: [45, 15], V: [[36, 9, 31, 46]] },
+  { name: 'Omweg', count: 16, need: 50, dir: 1, cols: 60, skills: { voet: 1, stop: 1, trap: 1, klim: 2, para: 1 },
+    ops: [['#', 0, 13, 8, 17], ['w', 9, 14, 13, 17], ['#', 14, 13, 59, 17], ['X', 58, 8, 59, 12], ['X', 36, 0, 59, 1]], S: [24, 10], E: [3, 12], dirE: -1,
+    R: [[42, 1, 46, 0], [47, 1, 58, 15], [52, 1, 40, 30]] },
+  { name: 'De grote tocht', count: 20, need: 70, dir: 1, cols: 80, skills: { para: 1, trap: 1, voet: 1, boor: 1, graaf: 2, klim: 2, stop: 1, duw: 1 },
+    ops: [['#', 0, 6, 17, 17], ['X', 4, 0, 17, 1], ['#', 18, 14, 79, 17], ['i', 26, 14, 41, 14], ['w', 42, 14, 43, 17], ['#', 51, 12, 79, 13], ['#', 60, 7, 64, 11], ['X', 78, 8, 79, 11]],
+    S: [2, 3], E: [75, 11], R: [[9, 1, 55, 0], [13, 1, 47, 25]] },
+];
+
+// ---------- opslag ----------
+let muted = !!PF.store.get('muted', false);
+let best = PF.store.get('best2', []);
+if (!Array.isArray(best)) best = [];
+let unlocked = Math.min(LEVELS.length - 1, Math.max(0, PF.store.get('open2', 0) | 0));
+const totalScore = () => best.reduce((a, b) => a + (b | 0), 0);
+const lvLabel = (i) => i < INTRO_COUNT ? 'INTRO ' + (i + 1) : 'LEVEL ' + (i - INTRO_COUNT + 1);
+
+// ---------- geluid ----------
+let AC = null, master = null;
+function audioInit() {
+  if (AC) { if (AC.state === 'suspended' && !PF.paused) AC.resume(); return; }
+  try {
+    AC = new (window.AudioContext || window.webkitAudioContext)();
+    master = AC.createGain(); master.gain.value = muted ? 0 : 0.22; master.connect(AC.destination);
+  } catch (e) { AC = null; }
+}
+function setMuted(v) {
+  muted = v; PF.store.set('muted', v);
+  if (master) master.gain.value = v ? 0 : 0.22;
+}
+function tone(f, d, type = 'square', vol = 0.3, slide = 0, delay = 0) {
+  if (!AC || muted) return;
+  const t = AC.currentTime + delay, o = AC.createOscillator(), g = AC.createGain();
+  o.type = type; o.frequency.setValueAtTime(f, t);
+  if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, f + slide), t + d);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + d);
+  o.connect(g); g.connect(master); o.start(t); o.stop(t + d + 0.02);
+}
+let noiseBuf = null;
+function noise(d, vol = 0.2, freq = 1200, delay = 0) {
+  if (!AC || muted) return;
+  if (!noiseBuf) {
+    noiseBuf = AC.createBuffer(1, AC.sampleRate, AC.sampleRate);
+    const a = noiseBuf.getChannelData(0); for (let i = 0; i < a.length; i++) a[i] = Math.random() * 2 - 1;
+  }
+  const t = AC.currentTime + delay, s = AC.createBufferSource(), f = AC.createBiquadFilter(), g = AC.createGain();
+  s.buffer = noiseBuf; f.type = 'lowpass'; f.frequency.value = freq;
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + d);
+  s.connect(f); f.connect(g); g.connect(master); s.start(t); s.stop(t + d + 0.02);
+}
+const lastSfx = {};
+function sfx(n) {
+  if (!AC || muted) return;
+  const now = AC.currentTime;
+  if (lastSfx[n] && now - lastSfx[n] < 0.06) return;
+  lastSfx[n] = now;
+  switch (n) {
+    case 'pop': tone(520, 0.06, 'square', 0.12, 200); break;
+    case 'click': tone(880, 0.04, 'square', 0.15); break;
+    case 'skill': tone(660, 0.05, 'square', 0.2); tone(990, 0.08, 'square', 0.2, 0, 0.05); break;
+    case 'nope': tone(160, 0.12, 'square', 0.15); break;
+    case 'saved': tone(784, 0.07, 'triangle', 0.3); tone(1175, 0.12, 'triangle', 0.3, 0, 0.07); break;
+    case 'splat': noise(0.15, 0.4, 600); tone(110, 0.12, 'square', 0.2, -60); break;
+    case 'splash': noise(0.35, 0.3, 2500); break;
+    case 'burn': noise(0.4, 0.3, 900); tone(300, 0.2, 'sawtooth', 0.1, -200); break;
+    case 'give': tone(1320, 0.04, 'triangle', 0.15); break;
+    case 'hop': tone(330, 0.12, 'square', 0.15, 400); break;
+    case 'dig': noise(0.05, 0.12, 400); break;
+    case 'clink': tone(1800, 0.05, 'square', 0.12); break;
+    case 'climb': tone(440, 0.06, 'triangle', 0.18, 220); break;
+    case 'topple': tone(400, 0.35, 'square', 0.15, -300); noise(0.25, 0.2, 500, 0.3); break;
+    case 'gey': noise(0.9, 0.25, 3000); break;
+    case 'launch': tone(260, 0.3, 'square', 0.12, 900); break;
+    case 'bark': tone(300, 0.06, 'square', 0.2, -120); tone(280, 0.07, 'square', 0.2, -120, 0.11); break;
+    case 'whine': tone(900, 0.25, 'triangle', 0.12, -400); break;
+    case 'brick': tone(520 + Math.random() * 80, 0.04, 'triangle', 0.15); break;
+    case 'last': tone(1500, 0.05, 'square', 0.12); tone(1500, 0.05, 'square', 0.12, 0, 0.08); break;
+    case 'push': noise(0.08, 0.15, 300); break;
+    case 'thud': noise(0.12, 0.35, 300); tone(90, 0.1, 'square', 0.15); break;
+    case 'rock': noise(0.1, 0.25, 800); break;
+    case 'whack': tone(200, 0.08, 'square', 0.18, -100); break;
+    case 'umbpop': tone(1000, 0.08, 'square', 0.15, -700); break;
+    case 'tick': tone(1200, 0.03, 'square', 0.1); break;
+    case 'win': [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.14, 'square', 0.18, 0, i * 0.12)); break;
+    case 'lose': [392, 330, 262].forEach((f, i) => tone(f, 0.2, 'triangle', 0.25, 0, i * 0.18)); break;
+  }
+}
+PF.onPause(() => { if (AC) AC.suspend(); });
+PF.onResume(() => { if (AC) AC.resume(); });
+
+// ---------- achtergrond ----------
+const bg = document.createElement('canvas'); bg.width = W; bg.height = WH;
+(() => {
+  const g = bg.getContext('2d');
+  g.fillStyle = C.sky; g.fillRect(0, 0, W, WH);
+  let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (let i = 0; i < 60; i++) { g.fillStyle = rnd() < 0.2 ? C.lgray : C.line; g.fillRect((rnd() * W) | 0, (rnd() * 90) | 0, 1, 1); }
+  for (let x = 0; x < W; x++) { // naadloos herhaalbaar (perioden passen precies in 320)
+    const h1 = 70 + Math.round(Math.sin(x / W * Math.PI * 6) * 10 + Math.sin(x / W * Math.PI * 16) * 4);
+    g.fillStyle = C.hill; g.fillRect(x, h1, 1, WH - h1);
+    const h2 = 95 + Math.round(Math.sin(x / W * Math.PI * 8 + 2) * 8 + Math.sin(x / W * Math.PI * 30) * 2);
+    g.fillStyle = C.hill2; g.fillRect(x, h2, 1, WH - h2);
+  }
+  const moon = ['..###.', '.##...', '##....', '##....', '##....', '.##...', '..###.']; // maansikkel
+  g.fillStyle = C.lgray; moon.forEach((r, y) => [...r].forEach((ch, x) => { if (ch === '#') g.fillRect(270 + x, 12 + y, 1, 1); }));
+})();
+
+// ---------- toestand ----------
+let mode = 'boot';           // boot, title, intro, play, result
+let S = null;                // huidige level
+let menuSel = 0, titleT = 0, paraders = [];
+let btns = [];               // klikbare vlakken van het laatst getekende scherm
+let hover = null, pointerMouse = false, down = null;
+const keys = new Set();
+
+const tcv = document.createElement('canvas');
+const tctx = tcv.getContext('2d');
+
+function hash(x, y) { let h = (x * 374761393 + y * 668265263) | 0; h = (h ^ (h >>> 13)) * 1274126177; return (h ^ (h >>> 16)) >>> 0; }
+const MATCH = { '#': 1, X: 2, l: 3, w: 4, i: 8, '.': 0 };
+
+function loadLevel(i) {
+  const L = LEVELS[i], LW = (L.cols || 40) * 8;
+  const mat = new Uint8Array(LW * WH);
+  for (const op of L.ops) {
+    const [ch, a, b, c, d, px] = op, m = MATCH[ch];
+    const x0 = px ? a : a * 8, y0 = px ? b : b * 8, x1 = px ? c : c * 8 + 7, y1 = px ? d : d * 8 + 7;
+    for (let y = Math.max(0, y0); y <= Math.min(WH - 1, y1); y++) for (let x = Math.max(0, x0); x <= Math.min(LW - 1, x1); x++) mat[y * LW + x] = m;
+  }
+  const skills = {}; for (const k of SK) skills[k] = L.skills[k] | 0;
+  tcv.width = LW; tcv.height = WH;
+  S = {
+    i, L, LW, mat, skills, t: 0, ms: [], parts: [], bridges: [], dogs: [], geysers: [], crates: [], rocks: [], spawners: [],
+    mills: [], birds: [], floats: [],
+    released: 0, saved: 0, lost: 0, relT: 60, armed: null, sel: null, used: false, paused: false, fast: false,
+    endT: 0, img: tctx.createImageData(LW, WH), dirty: true, needN: Math.ceil(L.count * L.need / 100), hatchOpen: 0,
+    hx: L.S[0] * 8 + 4, hy: L.S[1] * 8 + 7, ex: L.E[0] * 8 + 4, ey: L.E[1] * 8 + 7,
+    timeLeft: L.time ? L.time * 60 : 0, cam: 0,
+  };
+  S.cam = clampCam(S.hx - W / 2);
+  for (const [c, r] of (L.G || [])) S.geysers.push({ x: c * 8 + 4, y: r * 8 + 7, t: 0 });
+  for (const [c, r] of (L.D || [])) S.dogs.push({ x: c * 8 + 4, y: r * 8 + 7, x0: c * 8 + 4 - 64, x1: c * 8 + 4 + 64, dir: -1, t: 0, frame: 0, cower: 0, bark: 0 });
+  for (const [c, r] of (L.K || [])) { const k = { x: c * 8, y: r * 8, fall: false, fy: r * 8, vy: 0 }; S.crates.push(k); crateMat(k, 6); }
+  for (const [c, r, p, o] of (L.R || [])) S.spawners.push({ x: c * 8 + 4, y: r * 8 + 8, p, t: o | 0 });
+  for (const [c, r] of (L.M || [])) S.mills.push({ x: c * 8 + 4, y: r * 8 + 7, t: 0 });
+  for (const [c, r, c0, c1] of (L.V || [])) S.birds.push({ x: c * 8, y: r * 8, x0: c0 * 8, x1: c1 * 8, dir: 1, t: 0 });
+  for (const k of SK) if (S.skills[k] > 0) { S.armed = k; break; }
+  paintTerrain();
+}
+function clampCam(x) { return S ? Math.max(0, Math.min(S.LW - W, Math.round(x))) : 0; }
+
+const rgb = (col) => [parseInt(col.slice(1, 3), 16), parseInt(col.slice(3, 5), 16), parseInt(col.slice(5, 7), 16)];
+const RGB = {}; for (const k in C) RGB[k] = rgb(C[k]);
+function setPix(x, y, col) {
+  const o = (y * S.LW + x) * 4, d = S.img.data;
+  if (!col) { d[o + 3] = 0; } else { d[o] = col[0]; d[o + 1] = col[1]; d[o + 2] = col[2]; d[o + 3] = 255; }
+  S.dirty = true;
+}
+function paintTerrain() {
+  const mat = S.mat, LW = S.LW;
+  for (let y = 0; y < WH; y++) for (let x = 0; x < LW; x++) {
+    const i = y * LW + x, m = mat[i];
+    let col = null;
+    if (m === 1) {
+      const a1 = y > 0 ? mat[i - LW] : 0, a2 = y > 1 ? mat[i - 2 * LW] : 0;
+      if (a1 === 0 || a1 === 6) col = RGB.green;
+      else if ((a2 === 0 || a2 === 6) && (hash(x, y) & 1)) col = RGB.grass2;
+      else { const h = hash(x >> 1, y >> 1) % 7; col = h === 0 ? RGB.dirt2 : h === 1 ? RGB.dirt3 : RGB.dirt; }
+    } else if (m === 2) {
+      const lx = x & 7, ly = y & 7;
+      col = (lx === 7 || ly === 7) ? RGB.steel3 : (lx === 0 || ly === 0) ? RGB.lgray : ((lx === 2 || lx === 5) && (ly === 2 || ly === 5)) ? RGB.lgray : RGB.gray;
+    } else if (m === 8) {
+      const a1 = y > 0 ? mat[i - LW] : 0;
+      col = a1 !== 8 ? RGB.white : ((x + y * 3) % 11 === 0 ? RGB.white : (hash(x >> 2, y >> 2) & 3) ? RGB.ice : RGB.ice2);
+    }
+    const o = i * 4, d = S.img.data;
+    if (col) { d[o] = col[0]; d[o + 1] = col[1]; d[o + 2] = col[2]; d[o + 3] = 255; } else d[o + 3] = 0;
+  }
+  S.dirty = true;
+}
+
+function matAt(x, y) { return (x < 0 || x >= S.LW || y < 0 || y >= WH) ? 0 : S.mat[y * S.LW + x]; }
+function solid(x, y) {
+  if (x < 0 || x >= S.LW) return true;
+  if (y < 0 || y >= WH) return false;
+  const v = S.mat[y * S.LW + x]; return v === 1 || v === 2 || v === 5 || v === 6 || v === 7 || v === 8;
+}
+function setMat(x, y, v) { if (x >= 0 && x < S.LW && y >= 0 && y < WH) S.mat[y * S.LW + x] = v; }
+function clearDirt(x, y) {
+  if (x < 0 || x >= S.LW || y < 0 || y >= WH) return false;
+  if (!DIGGABLE(S.mat[y * S.LW + x])) return false;
+  S.mat[y * S.LW + x] = 0; setPix(x, y, null);
+  return true;
+}
+function placeBrick(x, y) {
+  if (x < 0 || x >= S.LW || y < 0 || y >= WH || solid(x, y)) return;
+  S.mat[y * S.LW + x] = 7; setPix(x, y, (y & 1) ? RGB.brick2 : RGB.brick);
+}
+function floatText(x, y, s, col = C.white) { S.floats.push({ x, y, s, col, t: 50 }); }
+
+// ---------- kisten ----------
+function crateMat(k, v) {
+  for (let y = k.y; y < k.y + 8; y++) for (let x = k.x; x < k.x + 8; x++) {
+    const cur = matAt(x, y);
+    if (v === 6 ? !solid(x, y) : cur === 6) setMat(x, y, v);
+  }
+}
+function crateSupported(k) { for (let x = k.x; x < k.x + 8; x++) if (solid(x, k.y + 8)) return true; return false; }
+function crateAt(x, y) { return S.crates.find((k) => !k.fall && x >= k.x && x < k.x + 8 && y >= k.y && y < k.y + 8); }
+function crateCanMove(k, dir) {
+  const col = dir > 0 ? k.x + 8 : k.x - 1;
+  for (let y = k.y; y < k.y + 8; y++) if (solid(col, y)) return false;
+  for (const m of S.ms) if (STATIONARY.has(m.st) && Math.abs(m.x - col) <= 2 && m.y >= k.y && m.y - BODY <= k.y + 7) return false;
+  return true;
+}
+function crateMove(k, dir) { crateMat(k, 0); k.x += dir; crateMat(k, 6); }
+function tickCrate(k) {
+  if (!k.fall) {
+    if (!crateSupported(k)) { crateMat(k, 0); k.fall = true; k.fy = k.y; k.vy = 0; }
+    return;
+  }
+  k.vy = Math.min(k.vy + 0.12, 3);
+  const ty = Math.round(k.fy + k.vy);
+  while (k.y < ty) {
+    if (crateSupported(k)) break;
+    k.y++;
+    if (k.y >= WH) { k.dead = true; return; }
+  }
+  k.fy += k.vy;
+  if (crateSupported(k)) { k.fall = false; k.fy = k.y; crateMat(k, 6); sfx('thud'); }
+}
+
+// ---------- marionetten ----------
+function newMarionet() {
+  return { x: S.hx, y: S.hy, fx: S.hx, fy: S.hy, vx: 0, vy: 0.3, apex: S.hy, dir: S.L.dir, st: 'air', t: 0, steps: 0,
+    umb: false, umbOpen: false, hat: HATS[S.released % HATS.length], scared: 0, members: null, tower: null, boring: false,
+    climber: false, bricks: 0, pushed: false };
+}
+const ACTIVE = new Set(['walk', 'air', 'dig', 'bore', 'climb', 'climbing', 'push', 'build']);
+const STATIONARY = new Set(['stop', 'give', 'boost', 'tower', 'member']);
+const WALKERS = new Set(['walk', 'dig', 'bore', 'push', 'build', 'climbing']);
+const onIce = (m) => matAt(m.x, m.y + 1) === 8;
+
+function turn(m) { m.dir = -m.dir; }
+function startFall(m, vx, vy) { m.st = 'air'; m.fx = m.x; m.fy = m.y; m.vx = vx; m.vy = vy; m.apex = m.y; }
+
+function stepDown(m) {
+  if (solid(m.x, m.y + 1)) return;
+  let d = 1; while (d <= 3 && !solid(m.x, m.y + 1 + d)) d++;
+  if (d <= 3) { m.y += d; return; }
+  if (m.st === 'walk') { // over een spleetje van hooguit 3 pixels springen ze gewoon heen
+    for (let k = 2; k <= 4; k++) {
+      const x2 = m.x + m.dir * k;
+      for (let dy = -2; dy <= 10; dy++) if (solid(x2, m.y + 1 + dy) && !solid(x2, m.y + dy)) { startFall(m, m.dir * 0.7, -1.0); return; }
+    }
+  }
+  startFall(m, 0, 0);
+}
+function walkStep(m) {
+  const nx = m.x + m.dir;
+  let up = 0; while (up <= 3 && solid(nx, m.y - up)) up++;
+  if (up > 3) {
+    if (m.climber && m.st === 'walk' && !solid(m.x, m.y - BODY - 1)) { m.st = 'climbing'; m.t = 0; return; }
+    turn(m); return;
+  }
+  if (solid(nx, m.y - up - 8)) { turn(m); return; }
+  m.x = nx; m.y -= up; m.steps++;
+  stepDown(m);
+}
+
+// botsingen met andere marionetten, honden en molens; true = deze stap is al afgehandeld
+function interact(m) {
+  for (const s of S.ms) {
+    if (s === m || !STATIONARY.has(s.st) || s.st === 'member') continue;
+    if (Math.abs(s.y - m.y) > 6) continue;
+    const dx = (s.x - m.x) * m.dir;
+    if (s.st === 'stop' && dx > 0 && dx <= 4) { turn(m); return true; }
+    if (s.st === 'tower' && dx > 0 && dx <= 4) {
+      if (!s.toppling && s.members.length < TOWER_MAX) joinTower(m, s); else turn(m);
+      return true;
+    }
+    if (s.st === 'boost' && m.dir === s.dir && dx > 0 && dx <= 3) {
+      startFall(m, m.dir * HOP_VX, HOP_VY); sfx('hop'); return true;
+    }
+    if (s.st === 'give' && Math.abs(s.x - m.x) <= 1 && !m.umb) { m.umb = true; sfx('give'); }
+  }
+  for (const d of S.dogs) {
+    if (d.cower > 0 || Math.abs(d.y - m.y) > 6) continue;
+    const dx = (d.x - m.x) * m.dir;
+    if (dx > 0 && dx <= 5 && !m.umb) { turn(m); m.scared = 40; d.bark = 30; sfx('bark'); return true; }
+  }
+  for (const w of S.mills) {
+    if (!millBlocks(w) || Math.abs(w.y - m.y) > 6) continue;
+    const dx = (w.x - m.x) * m.dir;
+    if (dx > 0 && dx <= 4) { turn(m); sfx('whack'); return true; }
+  }
+  return false;
+}
+
+function joinTower(m, s) {
+  s.members.push(m);
+  m.st = 'climb'; m.tower = s; m.t = 0; m.cx0 = m.x; m.cy0 = m.y; m.dir = s.dir;
+  m.tx = s.x; m.ty = s.y - BODY * s.members.length;
+  sfx('climb');
+}
+function topple(s) {
+  if (s.toppling) return;
+  s.toppling = true; s.tt = 0;
+  for (const m of s.members) { m.st = 'member'; m.x = m.tx; m.y = m.ty; }
+  sfx('topple');
+}
+function makeBridge(s) {
+  const all = [s, ...s.members], len = all.length * BODY;
+  const x0 = s.x - s.dir * 3;
+  let reach = 0;
+  for (let k = 0; k < len; k++) {
+    const px = x0 + s.dir * k;
+    if (px < 0 || px >= S.LW || solid(px, s.y - 1)) break;
+    for (let y = s.y + 1; y <= s.y + 3; y++) if (y < WH && !solid(px, y)) setMat(px, y, 5);
+    reach = k + 1;
+  }
+  all.forEach((m, k) => {
+    m.st = 'bridge';
+    if ((k + 1) * BODY <= reach + 3) {
+      const left = s.dir > 0 ? x0 + k * BODY : x0 - (k + 1) * BODY + 1;
+      S.bridges.push({ x: left, y: s.y + 1, flip: s.dir < 0, hat: m.hat });
+    }
+  });
+  S.lost += all.length;
+}
+
+function tickMarionet(m) {
+  if (m.scared > 0) m.scared--;
+  switch (m.st) {
+    case 'walk':
+      if (++m.t % (onIce(m) ? 2 : 3)) break;
+      if (!interact(m)) walkStep(m);
+      break;
+    case 'air': tickAir(m); break;
+    case 'dig':
+      if (++m.t % 8) break;
+      if (!solid(m.x, m.y + 1)) { startFall(m, 0, 0); break; }
+      if ([-1, 0, 1].some((d) => HARD(matAt(m.x + d, m.y + 1)))) { m.st = 'walk'; sfx('clink'); break; }
+      for (let d = -3; d <= 3; d++) clearDirt(m.x + d, m.y + 1);
+      m.y++; m.steps++; sfx('dig');
+      break;
+    case 'bore': tickBore(m); break;
+    case 'climbing':
+      if (++m.t % 4) break;
+      if (m.y < 14 || solid(m.x, m.y - BODY - 1)) { turn(m); startFall(m, 0, 0); break; }
+      m.y--; m.steps++;
+      if (!solid(m.x + m.dir, m.y)) { m.x += m.dir; m.st = 'walk'; m.t = 0; }
+      break;
+    case 'push': tickPush(m); break;
+    case 'build': tickBuild(m); break;
+    case 'climb': {
+      m.t++;
+      const k = Math.min(1, m.t / 24);
+      m.x = Math.round(m.cx0 + (m.tx - m.cx0) * k);
+      m.y = Math.round(m.cy0 + (m.ty - m.cy0) * Math.min(1, k * 1.4));
+      if (k >= 1) m.st = 'member';
+      break;
+    }
+    case 'tower':
+      if (m.toppling && ++m.tt >= 36) makeBridge(m);
+      break;
+  }
+  if (!ACTIVE.has(m.st)) return;
+  const lq = matAt(m.x, m.y);
+  if (lq === 3 || lq === 4) { die(m, lq === 3 ? 'burn' : 'drown'); return; }
+  if (m.st !== 'air' && m.st !== 'climb' && Math.abs(m.x - S.ex) <= 2 && Math.abs(m.y - S.ey) <= 3) {
+    m.st = 'saved'; S.saved++; sfx('saved');
+    for (let i = 0; i < 8; i++) S.parts.push({ x: m.x, y: m.y - 6, vx: (Math.random() - 0.5) * 1.2, vy: -Math.random() * 1.2, col: i & 1 ? C.yellow : C.white, life: 30 });
+  }
+}
+
+function tickAir(m) {
+  const term = m.umbOpen ? FLOAT : TERM;
+  m.vy = Math.min(m.vy + GRAV, term);
+  if (m.umb && !m.umbOpen && m.vy > 0 && m.y - m.apex > 6) m.umbOpen = true;
+  if (m.umbOpen && Math.abs(m.vx) > 0.3) m.vx = Math.sign(m.vx) * 0.3;
+  if (m.vx) {
+    const nfx = m.fx + m.vx, nx = Math.round(nfx);
+    if (nx !== m.x && (solid(nx, m.y) || solid(nx, m.y - 6))) { m.fx = m.x; }
+    else { m.fx = nfx; m.x = nx; }
+  }
+  let ny = m.fy + m.vy;
+  const ty = Math.round(ny);
+  if (m.vy < 0) {
+    while (m.y > ty) { if (solid(m.x, m.y - BODY)) { m.vy = 0; ny = m.y; break; } m.y--; }
+  } else {
+    while (m.y < ty) { if (solid(m.x, m.y + 1)) break; m.y++; }
+    if (solid(m.x, m.y + 1)) { land(m); return; }
+  }
+  m.fy = ny;
+  if (m.y < m.apex) m.apex = m.y;
+  if (m.y >= WH + 12) { m.st = 'dead'; S.lost++; }
+}
+function land(m) {
+  const dist = m.y - m.apex;
+  m.fy = m.y; m.vx = 0; m.vy = 0;
+  if (dist > SAFE_FALL && !m.umbOpen) { die(m, 'splat'); return; }
+  m.umbOpen = false; m.st = m.after || 'walk'; m.after = null; m.t = 0;
+}
+
+function tickBore(m) {
+  if (++m.t % (m.boring ? 5 : 3)) return;
+  if (!solid(m.x, m.y + 1)) { startFall(m, 0, 0); return; }
+  const dirtAhead = (k0, k1) => {
+    for (let k = k0; k <= k1; k++) for (let y = m.y - 9; y <= m.y - 1; y++) if (DIGGABLE(matAt(m.x + m.dir * k, y))) return true;
+    return false;
+  };
+  const fx = m.x + m.dir * 3;
+  for (let y = m.y - 9; y <= m.y; y++) {
+    if (HARD(matAt(fx, y)) || fx < 0 || fx >= S.LW) {
+      if (!m.boring && !solid(m.x + m.dir, m.y - 4)) break; // nog even doorlopen
+      m.st = 'walk'; turn(m); sfx('clink'); return;
+    }
+  }
+  if (!m.boring) {
+    if (dirtAhead(1, 3)) m.boring = true;
+    else { if (!interact(m)) walkStep(m); if (m.st === 'climbing') m.st = 'bore'; return; }
+  }
+  if (!dirtAhead(1, 6)) { m.st = 'walk'; m.boring = false; return; }
+  for (let k = 1; k <= 4; k++) for (let y = m.y - 10; y <= m.y; y++) clearDirt(m.x + m.dir * k, y);
+  m.x += m.dir; m.steps++; sfx('dig');
+  stepDown(m);
+}
+
+function tickPush(m) {
+  ++m.t;
+  const k = crateAt(m.x + m.dir, m.y) || crateAt(m.x + m.dir, m.y - 4);
+  if (k) {
+    if (m.t % 6) return;
+    if (crateCanMove(k, m.dir)) {
+      crateMove(k, m.dir); m.x += m.dir; m.steps++; m.pushed = true; sfx('push');
+      if (!crateSupported(k)) { crateMat(k, 0); k.fall = true; k.fy = k.y; k.vy = 0; }
+      stepDown(m);
+    } else { m.st = 'walk'; turn(m); sfx('clink'); }
+    return;
+  }
+  if (m.t % 3) return;
+  const falling = S.crates.find((c) => c.fall && Math.abs(c.x + 4 - m.x) < 14);
+  if (m.pushed && !falling) {
+    // kist is weg (gevallen): klaar met duwen, tenzij hij maar een stukje zakte en weer voor hem ligt
+    m.st = 'walk';
+  }
+  if (m.pushed && falling) return; // even wachten tot de kist ligt
+  if (!interact(m)) walkStep(m);
+  if (m.st === 'climbing') m.st = 'push';
+}
+
+function tickBuild(m) {
+  if (++m.t % 14) return;
+  if (m.bricks <= 0) { m.st = 'walk'; return; }
+  // iets in de weg op de plek waar hij heen wil? dan stopt hij en loopt hij verder (of keert om)
+  for (let k = 1; k <= 3; k++) for (let y = m.y - 11; y <= m.y - 2; y++) if (solid(m.x + m.dir * k, y)) { m.st = 'walk'; return; }
+  for (let k = 1; k <= 5; k++) for (let y = m.y - 1; y <= m.y; y++) placeBrick(m.x + m.dir * k, y);
+  m.x += m.dir * 3; m.y -= 2; m.bricks--; m.steps++;
+  sfx(m.bricks <= 2 ? 'last' : 'brick');
+}
+
+function die(m, how) {
+  m.st = 'dead'; S.lost++;
+  const cols = how === 'splat' ? [C.wood, C.yellow, m.hat, C.skin] : how === 'drown' ? [C.blue, C.white, C.water] : [C.orange, C.gray, C.lgray];
+  for (let i = 0; i < 12; i++) {
+    S.parts.push({ x: m.x, y: m.y - (how === 'splat' ? 2 : 4), vx: (Math.random() - 0.5) * 1.6,
+      vy: how === 'burn' ? -Math.random() * 0.8 - 0.2 : -Math.random() * 1.6, col: cols[i % cols.length], life: 30 + (Math.random() * 20 | 0), g: how !== 'burn' });
+  }
+  sfx(how);
+}
+
+// ---------- honden ----------
+function dogBlocked(d) { // 'fear' = paraplu of staande marionet voor hem, 'bump' = gewone marionet
+  let r = null;
+  for (const m of S.ms) {
+    if (Math.abs(m.y - d.y) > 6) continue;
+    const dx = (m.x - d.x) * d.dir;
+    if (dx <= 0 || dx > 8) continue;
+    if (m.st === 'stop' || m.st === 'give' || m.st === 'boost' || m.st === 'tower') return 'fear';
+    if (WALKERS.has(m.st)) { if (m.umb) return 'fear'; if (dx <= 5) r = 'bump'; }
+  }
+  return r;
+}
+function dogCanStep(d) {
+  const nx = d.x + d.dir;
+  if (nx < d.x0 || nx > d.x1) return false; // de hond bewaakt zijn eigen stuk
+  let up = 0; while (up <= 3 && solid(nx, d.y - up)) up++;
+  if (up > 3 || solid(nx, d.y - up - 5)) return false;
+  const y = d.y - up;
+  if (!solid(nx, y + 1)) { let k = 1; while (k <= 3 && !solid(nx, y + 1 + k)) k++; if (k > 3) return false; }
+  return true;
+}
+function tickDog(d) {
+  if (d.bark > 0) d.bark--;
+  if (d.cower > 0) { d.cower--; return; }
+  if (++d.t % 2) return;
+  const b = dogBlocked(d);
+  if (b) {
+    d.dir = -d.dir;
+    if (b === 'fear' && (dogBlocked(d) === 'fear' || !dogCanStep(d))) { d.dir = -d.dir; d.cower = 90; sfx('whine'); }
+    else if (b === 'bump') d.bark = 30;
+    return;
+  }
+  if (!dogCanStep(d)) { d.dir = -d.dir; return; }
+  const nx = d.x + d.dir;
+  let up = 0; while (up <= 3 && solid(nx, d.y - up)) up++;
+  d.x = nx; d.y -= up; d.frame++;
+  if (!solid(d.x, d.y + 1)) { let k = 1; while (k <= 3 && !solid(d.x, d.y + 1 + k)) k++; d.y += k; }
+}
+
+// ---------- geisers (cyclus 180 ticks: rust, borrelen, spuiten) ----------
+const GEY_WARN = 60, GEY_ON = 95, GEY_LEN = 180;
+function tickGeyser(g) {
+  g.t = (g.t + 1) % GEY_LEN;
+  if (g.t === GEY_ON) sfx('gey');
+  if (g.t < GEY_ON) return;
+  for (const m of S.ms) {
+    if (m.st !== 'walk' || Math.abs(m.x - g.x) > 3 || Math.abs(m.y - g.y) > 1) continue;
+    startFall(m, m.dir * GEY_VX, GEY_VY); sfx('launch');
+  }
+}
+
+// ---------- molens: een wiek naar beneden slaat marionetten terug ----------
+const MILL_STEP = 40;
+const millPhase = (w) => Math.floor(w.t / MILL_STEP) % 8;
+const millBlocks = (w) => millPhase(w) % 2 === 0;
+
+// ---------- stenen ----------
+function tickSpawner(sp) {
+  if (++sp.t % sp.p === 0) S.rocks.push({ x: sp.x, y: sp.y, fy: sp.y, vy: 0 });
+}
+const HITTABLE = new Set(['walk', 'air', 'dig', 'bore', 'push', 'build', 'climbing', 'stop', 'boost', 'give']);
+function tickRock(r) {
+  r.vy = Math.min(r.vy + 0.12, 3); r.fy += r.vy;
+  const ty = Math.round(r.fy);
+  while (r.y < ty) {
+    r.y++;
+    for (const m of S.ms) {
+      if (!HITTABLE.has(m.st) || Math.abs(m.x - r.x) > 3 || r.y < m.y - BODY - 2 || r.y > m.y) continue;
+      r.dead = true;
+      if (m.umb) { sfx('clink'); for (let i = 0; i < 4; i++) S.parts.push({ x: r.x, y: r.y, vx: (Math.random() - 0.5) * 2, vy: -Math.random(), col: C.gray, life: 20, g: true }); }
+      else die(m, 'splat');
+      return;
+    }
+    if (solid(r.x, r.y + 1) || matAt(r.x, r.y + 1) === 3 || matAt(r.x, r.y + 1) === 4) {
+      r.dead = true; sfx('rock');
+      for (let i = 0; i < 5; i++) S.parts.push({ x: r.x, y: r.y, vx: (Math.random() - 0.5) * 1.5, vy: -Math.random() * 1.2, col: i & 1 ? C.gray : C.lgray, life: 20, g: true });
+      return;
+    }
+    if (r.y >= WH) { r.dead = true; return; }
+  }
+}
+
+// ---------- vogels: pikken paraplu's kapot ----------
+function tickBird(b) {
+  b.t++;
+  b.x += b.dir * 0.6;
+  if (b.x < b.x0) { b.x = b.x0; b.dir = 1; } else if (b.x > b.x1) { b.x = b.x1; b.dir = -1; }
+  for (const m of S.ms) {
+    if (m.st !== 'air' || !m.umb) continue;
+    if (Math.abs(m.x - b.x - 4) <= 6 && Math.abs(m.y - 12 - b.y) <= 6) {
+      m.umb = false; m.umbOpen = false; sfx('umbpop');
+      for (let i = 0; i < 6; i++) S.parts.push({ x: m.x, y: m.y - 13, vx: (Math.random() - 0.5) * 1.6, vy: -Math.random(), col: i & 1 ? C.purple : C.white, life: 25, g: true });
+    }
+  }
+}
+
+// ---------- opdracht geven ----------
+function canAssign(m, k) {
+  if (!m) return false;
+  if (k === 'para' && m.st === 'air') return !m.umb;
+  if (k === 'klim') return ACTIVE.has(m.st) && m.st !== 'climb' && !m.climber;
+  if (k === 'trap' && m.st === 'build') return true; // extra treden erbij
+  if (!(m.st === 'walk' || m.st === 'dig' || m.st === 'bore' || m.st === 'push' || m.st === 'build')) return false;
+  if (k === 'graaf' && m.st === 'dig') return false;
+  if (k === 'boor' && m.st === 'bore') return false;
+  if (k === 'duw' && m.st === 'push') return false;
+  return true;
+}
+function assign(m, k) {
+  if (!S || S.skills[k] <= 0 || !canAssign(m, k)) { sfx('nope'); return false; }
+  if ((k === 'stop' || k === 'voet' || (k === 'para' && m.st !== 'air')) && onIce(m)) {
+    floatText(m.x, m.y - 20, 'GLAD!', C.ice); sfx('nope'); return false;
+  }
+  S.skills[k]--; S.used = true;
+  if (k === 'klim') { m.climber = true; sfx('skill'); return true; }
+  if (k === 'trap' && m.st === 'build') { m.bricks += BRICKS; sfx('skill'); return true; }
+  m.t = 0; m.boring = false; m.pushed = false;
+  if (k === 'stop') m.st = 'stop';
+  else if (k === 'para') { if (m.st === 'air') m.umb = true; else { m.st = 'give'; m.umb = true; } }
+  else if (k === 'graaf') m.st = 'dig';
+  else if (k === 'boor') m.st = 'bore';
+  else if (k === 'duw') m.st = 'push';
+  else if (k === 'trap') { m.st = 'build'; m.bricks = BRICKS; m.t = 13; }
+  else if (k === 'voet') {
+    // een muur vlak voor hem? dan wordt het een opstapje, anders een acrobatentoren
+    let wall = false;
+    for (let k2 = 1; k2 <= 12; k2++) {
+      const px = m.x + m.dir * k2;
+      if (solid(px, m.y - 4)) { wall = true; break; }
+      if (!solid(px, m.y + 1) && !solid(px, m.y + 2) && !solid(px, m.y + 3) && !solid(px, m.y + 4)) break;
+    }
+    if (wall) {
+      for (let n = 0; n < 12; n++) {
+        const nx = m.x + m.dir;
+        if (solid(nx, m.y) || solid(nx, m.y - 4) || !solid(nx, m.y + 1)) break;
+        m.x = nx;
+      }
+      if (solid(m.x - m.dir * 2, m.y + 1) && !solid(m.x - m.dir * 2, m.y)) m.x -= m.dir * 2;
+      m.st = 'boost';
+    } else { m.st = 'tower'; m.members = []; m.toppling = false; }
+  }
+  sfx('skill');
+  return true;
+}
+
+// ---------- levelverloop ----------
+function startLevel(i) { loadLevel(i); mode = 'play'; }
+function tickGame() {
+  S.t++;
+  if (S.hatchOpen < 30) S.hatchOpen++;
+  else if (S.released < S.L.count && --S.relT <= 0) {
+    S.ms.push(newMarionet()); S.released++; S.relT = 90; sfx('pop');
+  }
+  for (const g of S.geysers) tickGeyser(g);
+  for (const d of S.dogs) tickDog(d);
+  for (const w of S.mills) w.t++;
+  for (const b of S.birds) tickBird(b);
+  for (const sp of S.spawners) tickSpawner(sp);
+  for (const r of S.rocks) tickRock(r);
+  if (S.rocks.some((r) => r.dead)) S.rocks = S.rocks.filter((r) => !r.dead);
+  for (const k of S.crates) tickCrate(k);
+  if (S.crates.some((k) => k.dead)) S.crates = S.crates.filter((k) => !k.dead);
+  for (let i = 0; i < S.ms.length; i++) tickMarionet(S.ms[i]);
+  if (S.t % 60 === 0) S.ms = S.ms.filter((m) => m.st !== 'dead' && m.st !== 'saved');
+  for (const p of S.parts) { p.x += p.vx; p.y += p.vy; if (p.g) p.vy += 0.08; p.life--; }
+  S.parts = S.parts.filter((p) => p.life > 0);
+  for (const f of S.floats) { f.t--; if (f.t % 3 === 0) f.y--; }
+  S.floats = S.floats.filter((f) => f.t > 0);
+  if (S.sel && !(ACTIVE.has(S.sel.st) || S.sel.st === 'tower')) S.sel = null;
+  if (S.timeLeft) {
+    S.timeLeft--;
+    if (S.timeLeft <= 600 && S.timeLeft % 60 === 0) sfx('tick');
+    if (S.timeLeft === 0) { finishLevel(); return; }
+  }
+  // klaar als iedereen eruit is en er niemand meer onderweg is
+  const busy = S.ms.some((m) => ACTIVE.has(m.st) || (m.st === 'tower' && m.toppling));
+  if (S.released >= S.L.count && !busy) { if (++S.endT > 60) finishLevel(); }
+  else S.endT = 0;
+}
+
+let result = null;
+function finishLevel() {
+  const win = S.saved >= S.needN;
+  let left = 0; for (const k of SK) left += S.skills[k];
+  const pct = Math.round(S.saved * 100 / S.L.count);
+  const score = win ? pct + left * 10 : 0;
+  let newBest = false;
+  if (win) {
+    if (score > (best[S.i] | 0)) { best[S.i] = score; PF.store.set('best2', best); newBest = true; }
+    if (S.i + 1 > unlocked && S.i + 1 < LEVELS.length) { unlocked = S.i + 1; PF.store.set('open2', unlocked); }
+    if (newBest) PF.score(totalScore());
+  }
+  result = { win, pct, score, newBest, last: S.i === LEVELS.length - 1, lvl: S.i };
+  mode = 'result';
+  sfx(win ? 'win' : 'lose');
+}
+
+// ---------- invoer ----------
+function toGame(e) {
+  const r = cv.getBoundingClientRect();
+  return { x: (e.clientX - r.left) / r.width * W, y: (e.clientY - r.top) / r.height * H };
+}
+function hit(b, p) { return p.x >= b.x && p.x < b.x + b.w && p.y >= b.y && p.y < b.y + b.h; }
+
+function pickTower(p) {
+  for (const s of S.ms) {
+    if (s.st !== 'tower' || s.toppling) continue;
+    const top = s.y - BODY * (s.members.length + 1);
+    if (Math.abs(p.x - s.x) <= 5 && p.y >= top - 2 && p.y <= s.y + 2) return s;
+  }
+  return null;
+}
+function pickMarionet(p, k) {
+  let bestM = null, bd = 1e9;
+  for (const m of S.ms) {
+    if (!(ACTIVE.has(m.st)) || m.st === 'climb') continue;
+    const dx = Math.abs(p.x - m.x), dy = p.y - (m.y - 5);
+    if (dx > 6 || Math.abs(dy) > 9) continue;
+    let d = dx * dx + dy * dy;
+    if (k && !canAssign(m, k)) d += 1000;
+    if (d < bd) { bd = d; bestM = m; }
+  }
+  return bestM;
+}
+
+function pressSkill(k) {
+  if (!S || S.i < INTRO[k]) { sfx('nope'); return; }
+  if (S.sel && canAssign(S.sel, k) && S.skills[k] > 0) { if (assign(S.sel, k)) S.sel = null; S.armed = k; return; }
+  if (S.skills[k] <= 0) { sfx('nope'); return; }
+  S.armed = k; sfx('click');
+}
+
+function tapWorld(p) {
+  const wp = { x: p.x + S.cam, y: p.y };
+  const tw = pickTower(wp);
+  if (tw) { topple(tw); S.used = true; return; }
+  const m = pickMarionet(wp, S.armed);
+  if (!m) { S.sel = null; return; }
+  if (S.armed && S.skills[S.armed] > 0 && canAssign(m, S.armed)) assign(m, S.armed);
+  else { S.sel = m; sfx('click'); }
+}
+
+function onTap(p) {
+  for (let i = btns.length - 1; i >= 0; i--) if (hit(btns[i], p)) { btns[i].fn(); return; }
+  if (mode === 'play' && p.y < WH) tapWorld(p);
+  else if (mode === 'intro') startLevel(S.i);
+}
+
+addEventListener('pointerdown', (e) => {
+  audioInit();
+  pointerMouse = e.pointerType === 'mouse';
+  const p = toGame(e);
+  if (mode === 'play' && p.y < WH && p.y >= 0) down = { p, cam: S.cam, drag: false };
+  else { down = null; onTap(p); }
+});
+addEventListener('pointermove', (e) => {
+  pointerMouse = e.pointerType === 'mouse';
+  hover = toGame(e);
+  if (down && S && S.LW > W) {
+    const dx = hover.x - down.p.x;
+    if (Math.abs(dx) > 4) down.drag = true;
+    if (down.drag) S.cam = clampCam(down.cam - dx);
+  }
+});
+addEventListener('pointerup', () => { if (down && !down.drag && mode === 'play') onTap(down.p); down = null; });
+addEventListener('pointercancel', () => { down = null; });
+addEventListener('pointerleave', () => { hover = null; });
+
+function cycleSel(dir) {
+  const list = S.ms.filter((m) => (ACTIVE.has(m.st) && m.st !== 'climb') || (m.st === 'tower' && !m.toppling)).sort((a, b) => a.x - b.x || a.y - b.y);
+  if (!list.length) { S.sel = null; return; }
+  let i = list.indexOf(S.sel);
+  i = i < 0 ? (dir > 0 ? 0 : list.length - 1) : (i + dir + list.length) % list.length;
+  S.sel = list[i]; sfx('click');
+  if (S.sel.x < S.cam + 20 || S.sel.x > S.cam + W - 20) S.cam = clampCam(S.sel.x - W / 2);
+}
+
+function skipIntro() { if (unlocked < INTRO_COUNT) { unlocked = INTRO_COUNT; PF.store.set('open2', unlocked); } menuSel = INTRO_COUNT; sfx('click'); }
+
+addEventListener('keyup', (e) => keys.delete(e.key));
+addEventListener('keydown', (e) => {
+  audioInit();
+  const k = e.key;
+  keys.add(k);
+  if (k === 'm' || k === 'M') { setMuted(!muted); return; }
+  if (mode === 'title') {
+    const intro = menuSel < INTRO_COUNT;
+    if (k === 'ArrowRight') menuSel = Math.min(unlocked, menuSel + 1);
+    else if (k === 'ArrowLeft') menuSel = Math.max(0, menuSel - 1);
+    else if (k === 'ArrowDown') { if (intro) menuSel = Math.min(unlocked, INTRO_COUNT + Math.min(9, Math.round(menuSel * 9 / 12))); }
+    else if (k === 'ArrowUp') { if (!intro) menuSel = Math.min(INTRO_COUNT - 1, Math.round((menuSel - INTRO_COUNT) * 12 / 9)); }
+    else if (k === 'Enter' || k === ' ') openLevel(menuSel);
+    else if (k === 's' || k === 'S') skipIntro();
+    else if (k === 'Escape') PF.back();
+    else return;
+    e.preventDefault(); sfx('click');
+  } else if (mode === 'intro') {
+    if (k === 'Enter' || k === ' ') startLevel(S.i);
+    else if (k === 'Escape') toTitle();
+    else return;
+    e.preventDefault();
+  } else if (mode === 'result') {
+    if (k === 'Enter' || k === ' ') { if (result.win && !result.last) openLevel(S.i + 1); else if (result.win) toTitle(); else openLevel(S.i); }
+    else if (k === 'r' || k === 'R') openLevel(S.i);
+    else if (k === 'Escape') toTitle();
+    else return;
+    e.preventDefault();
+  } else if (mode === 'play') {
+    const n = '12345678'.indexOf(k);
+    const wide = S.LW > W;
+    if (n >= 0) pressSkill(SK[n]);
+    else if (k === 'Tab') cycleSel(e.shiftKey ? -1 : 1);
+    else if ((k === 'ArrowRight' || k === 'ArrowLeft') && !wide) cycleSel(k === 'ArrowRight' ? 1 : -1);
+    else if (k === 'ArrowRight' || k === 'ArrowLeft' || k === 'a' || k === 'd' || k === 'A' || k === 'D') { /* scrollen in update() */ }
+    else if (k === ' ' || k === 'Enter') {
+      if (S.sel && S.sel.st === 'tower') { topple(S.sel); S.sel = null; }
+      else if (S.sel && S.armed) { if (assign(S.sel, S.armed)) S.sel = null; }
+    }
+    else if (k === 'p' || k === 'P') S.paused = !S.paused;
+    else if (k === 'f' || k === 'F') S.fast = !S.fast;
+    else if (k === 'r' || k === 'R') startLevel(S.i);
+    else if (k === 'x' || k === 'X') finishLevel();
+    else if (k === 'Escape') toTitle();
+    else return;
+    e.preventDefault();
+  }
+});
+
+function toTitle() { mode = 'title'; menuSel = Math.min(menuSel, unlocked); }
+function openLevel(i) { loadLevel(i); mode = 'intro'; menuSel = i; }
+
+// ---------- tekenen ----------
+function drawMarionet(m) {
+  let pose = POSES.walk0;
+  const alt = (m.steps >> 2) & 1;
+  switch (m.st) {
+    case 'walk': pose = alt ? POSES.walk1 : POSES.walk0; break;
+    case 'air': pose = m.umbOpen || m.vy < 0.5 ? POSES.up : ((S.t >> 3) & 1 ? POSES.flail : POSES.up); break;
+    case 'stop': pose = POSES.stop; break;
+    case 'give': pose = POSES.give; break;
+    case 'boost': pose = POSES.boost; break;
+    case 'tower': case 'member': case 'climb': pose = POSES.up; break;
+    case 'dig': pose = (m.steps & 1) ? POSES.dig1 : POSES.dig0; break;
+    case 'bore': pose = m.boring ? ((m.steps >> 1) & 1 ? POSES.bore1 : POSES.bore0) : (alt ? POSES.walk1 : POSES.walk0); break;
+    case 'climbing': pose = (m.steps >> 1) & 1 ? POSES.climb1 : POSES.climb0; break;
+    case 'push': pose = m.pushed || crateAt(m.x + m.dir, m.y) ? (alt ? POSES.push1 : POSES.push0) : (alt ? POSES.walk1 : POSES.walk0); break;
+    case 'build': pose = POSES.build; break;
+  }
+  const flip = m.dir < 0;
+  const ox = m.x - 3, oy = m.y - 10;
+  // marionet-kruisje met touwtjes
+  const firstRow = pose.findIndex((r) => r !== '.......');
+  const by = oy + firstRow - 3;
+  if (m.st !== 'member' && m.st !== 'climb') {
+    rect(m.x - 2, by, 5, 1, C.wood);
+    rect(m.x - 2, by + 1, 1, 1, C.line); rect(m.x + 2, by + 1, 1, 1, C.line);
+  }
+  if (m.umb && m.st !== 'air' && m.st !== 'give') rect(m.x - m.dir * 3, m.y - 8, 1, 6, C.purple); // paraplu op de rug
+  blit(pose, ox, oy, flip, m.hat);
+  if (m.climber && m.st !== 'climbing') rect(m.x - 1, m.y - 4, 3, 1, C.green); // klimgordel
+  if (m.st === 'air' && m.umbOpen) blit(UMB_BIG, m.x - 4, m.y - 15, false);
+  if (m.st === 'give') blit(UMB_SMALL, flip ? m.x - 6 : m.x, m.y - 14, false);
+  if (m.st === 'build' && m.bricks <= 2 && (S.t >> 3) & 1) txt(String(m.bricks), m.x, oy - 9, C.orange, F_TX, 'center');
+  if (m.scared > 0 && (m.scared >> 2) & 1) txt('!', m.x, oy - 8, C.white, F_TX, 'center');
+}
+
+function drawTowerFall(s) {
+  const all = [s, ...s.members], k = Math.min(1, s.tt / 36), th = k * k * Math.PI / 2;
+  all.forEach((m, j) => {
+    const r = j * BODY;
+    const fx = s.x + s.dir * Math.sin(th) * r, fy = s.y - Math.cos(th) * r;
+    if (th < Math.PI / 4) blit(POSES.up, fx - 3, fy - 10, s.dir < 0, m.hat);
+    else blit(POSES.lie, s.dir > 0 ? fx - 3 : fx - 8, fy - 3, s.dir < 0, m.hat);
+  });
+}
+
+function drawHatch() {
+  const x = S.hx - 8, y = S.hy - 15;
+  rect(x, y, 16, 8, C.dirt2); rect(x + 1, y + 1, 14, 6, C.wood);
+  rect(x + 1, y + 3, 14, 1, C.dirt2); rect(x + 7, y + 1, 2, 3, C.yellow);
+  const open = Math.min(6, S.hatchOpen / 4 | 0);
+  rect(x + 2, y + 8, 12, 1, C.dirt2);
+  rect(x + 2, y + 8, 6 - open, 2, C.wood); rect(x + 8 + open, y + 8, 6 - open, 2, C.wood);
+}
+function drawExit() {
+  const x = S.ex - 8, y = S.ey - 17;
+  rect(x, y, 16, 3, C.yellow); rect(x + 2, y - 2, 12, 2, C.yellow); rect(x + 7, y - 4, 2, 2, C.pink);
+  rect(x + 1, y + 3, 14, 15, C.dirt2);
+  rect(x + 3, y + 4, 10, 10, C.black);
+  rect(x + 2, y + 3, 3, 12, C.pink); rect(x + 11, y + 3, 3, 12, C.pink);
+  rect(x + 3, y + 3, 1, 12, '#c0365e'); rect(x + 12, y + 3, 1, 12, '#c0365e');
+  rect(x + 1, y + 14, 14, 4, C.wood); rect(x + 1, y + 14, 14, 1, C.yellow);
+  if ((S.t >> 4) & 1) rect(x + 7, y + 7, 2, 2, C.yellow);
+}
+function drawLiquids(x0, x1) {
+  const LW = S.LW;
+  for (let y = 0; y < WH; y++) {
+    const row = y * LW;
+    for (let x = x0; x < x1; x++) {
+      const v = S.mat[row + x];
+      if (v !== 3 && v !== 4) continue;
+      let run = x; while (run + 1 < x1 && S.mat[row + run + 1] === v) run++;
+      const top = y === 0 || (S.mat[row - LW + x] !== v);
+      rect(x, y, run - x + 1, 1, v === 3 ? C.lava : C.water);
+      if (top || y % 8 === 3) {
+        const hi = v === 3 ? C.yellow : C.blue, sh = top ? (S.t >> 3) : -(S.t >> 4);
+        for (let i = x; i <= run; i++) if (((i + sh) % (top ? 6 : 13) + 13) % (top ? 6 : 13) < (top ? 3 : 1)) rect(i, y, 1, 1, hi);
+      }
+      x = run;
+    }
+  }
+}
+function drawGeyser(g) {
+  rect(g.x - 4, g.y - 1, 9, 2, C.gray); rect(g.x - 2, g.y - 2, 5, 1, C.lgray); rect(g.x - 1, g.y - 1, 3, 1, C.dgray);
+  if (g.t >= GEY_WARN && g.t < GEY_ON && (g.t >> 2) & 1) rect(g.x - 1 + ((g.t >> 3) % 3), g.y - 4 - ((g.t >> 1) % 4), 1, 1, C.white);
+  if (g.t >= GEY_ON) {
+    const k = g.t - GEY_ON, h = Math.min(60, k * 4), fade = GEY_LEN - g.t < 15;
+    for (let y = 0; y < h; y++) {
+      const w = 2 + ((hash(y, g.t >> 1) & 3) > 1 ? 1 : 0);
+      rect(g.x - w, g.y - 2 - y, w * 2 + 1, 1, fade ? C.lgray : ((y + g.t) % 5 ? C.blue : C.white));
+    }
+    for (let i = 0; i < 4; i++) { const hh = hash(i, g.t); rect(g.x - 4 + (hh % 9), g.y - h - (hh >> 4) % 6, 1, 1, C.white); }
+  }
+}
+function drawDog(d) {
+  const rows = d.cower > 0 ? DOG.sit : ((d.frame >> 2) & 1 ? DOG.b : DOG.a);
+  blit(rows, d.x - 5, d.y - 6, d.dir < 0);
+  if (d.bark > 0) txt('WAF', d.x + d.dir * 6, d.y - 15, C.white, F_TX, 'center');
+  if (d.cower > 0 && (d.cower >> 3) & 1) txt('?', d.x, d.y - 15, C.yellow, F_TX, 'center');
+}
+function drawMill(w) {
+  const hx = w.x, hy = w.y - 18;
+  rect(hx - 1, hy, 3, 19, C.dirt2); rect(hx - 3, w.y - 1, 7, 2, C.dirt2);
+  const p = millPhase(w);
+  for (let b = 0; b < 4; b++) {
+    const a = (p * 45 + b * 90 + 90) * Math.PI / 180, cx = Math.cos(a), cy = Math.sin(a);
+    for (let i = 2; i <= 13; i++) {
+      const px = hx + Math.round(cx * i), py = hy + Math.round(cy * i);
+      rect(px, py, 1, 1, i > 4 ? C.white : C.lgray);
+      if (i > 5 && i < 13) rect(px + Math.round(-cy), py + Math.round(cx), 1, 1, C.lgray);
+    }
+  }
+  rect(hx - 1, hy - 1, 3, 3, C.orange);
+}
+function drawRockSpawner(sp) {
+  rect(sp.x - 2, sp.y - 1, 5, 1, C.dgray); rect(sp.x - 1, sp.y - 2, 3, 1, C.dgray);
+  if (sp.p - (sp.t % sp.p) < 24 && (S.t >> 2) & 1) rect(sp.x + ((S.t >> 1) % 3) - 1, sp.y + 1, 1, 1, C.lgray); // stof: hij komt eraan
+}
+function brackets(x, y, col) { // hoekjes rond een marionet
+  const l = x - 5, r = x + 5, t = y - 13, b = y + 1;
+  rect(l, t, 2, 1, col); rect(l, t, 1, 2, col); rect(r - 1, t, 2, 1, col); rect(r, t, 1, 2, col);
+  rect(l, b, 2, 1, col); rect(l, b - 1, 1, 2, col); rect(r - 1, b, 2, 1, col); rect(r, b - 1, 1, 2, col);
+}
+
+function drawWorld() {
+  const cam = S.cam;
+  const bx = -Math.floor(cam / 2) % W;
+  ctx.drawImage(bg, bx, 0); ctx.drawImage(bg, bx + W, 0);
+  if (S.dirty) { tctx.putImageData(S.img, 0, 0); S.dirty = false; }
+  ctx.save(); ctx.translate(-cam, 0);
+  drawLiquids(Math.max(0, cam), Math.min(S.LW, cam + W));
+  ctx.drawImage(tcv, 0, 0);
+  for (const k of S.crates) blit(CRATE, k.x, k.y, false);
+  for (const b of S.bridges) blit(POSES.lie, b.x, b.y, b.flip, b.hat);
+  for (const sp of S.spawners) drawRockSpawner(sp);
+  drawExit(); drawHatch();
+  for (const g of S.geysers) drawGeyser(g);
+  for (const w of S.mills) drawMill(w);
+  for (const d of S.dogs) drawDog(d);
+  for (const m of S.ms) {
+    if (m.st === 'dead' || m.st === 'saved' || m.st === 'bridge' || m.st === 'member' || m.st === 'climb') continue;
+    if (m.st === 'tower' && m.toppling) { drawTowerFall(m); continue; }
+    drawMarionet(m);
+    if (m.st === 'tower') for (const mm of m.members) drawMarionet(mm);
+  }
+  for (const r of S.rocks) { rect(r.x - 1, r.y - 2, 3, 3, C.gray); rect(r.x - 1, r.y - 2, 1, 1, C.lgray); }
+  for (const b of S.birds) blit((b.t >> 3) & 1 ? BIRD.a : BIRD.b, b.x, b.y, b.dir < 0);
+  for (const p of S.parts) rect(p.x, p.y, 1, 1, p.col);
+  for (const f of S.floats) txt(f.s, f.x, f.y, f.col, F_TX, 'center');
+  if (mode === 'play') {
+    if (S.sel) brackets(S.sel.x, S.sel.y, (S.t >> 3) & 1 ? C.yellow : C.white);
+    if (hover && pointerMouse && hover.y < WH) {
+      const wp = { x: hover.x + cam, y: hover.y };
+      const tw = pickTower(wp);
+      if (tw) { brackets(tw.x, tw.y - BODY * tw.members.length, C.green); txt('TIK: OMVALLEN', tw.x, tw.y - BODY * (tw.members.length + 1) - 12, C.green, F_TX, 'center'); }
+      else { const m = pickMarionet(wp, S.armed); if (m && m !== S.sel) brackets(m.x, m.y, canAssign(m, S.armed) && S.skills[S.armed] > 0 ? C.green : C.gray); }
+    }
+    for (const s of S.ms) if (s.st === 'tower' && !s.toppling && s.members.length >= 3 && (S.t >> 4) & 1 && !(hover && pointerMouse))
+      txt('TIK!', s.x, s.y - BODY * (s.members.length + 1) - 10, C.green, F_TX, 'center');
+  }
+  ctx.restore();
+  if (mode === 'play') {
+    if (S.LW > W) { // schuifbalk: welk stuk van het level zie je
+      rect(0, WH - 2, W, 2, C.dgray);
+      rect(Math.round(cam * W / S.LW), WH - 2, Math.round(W * W / S.LW), 2, C.line);
+      if (S.t < 240 && (S.t >> 4) & 1) { txt('<', 2, 66, C.yellow, F_8); txt('>', W - 10, 66, C.yellow, F_8); }
+    }
+    if (!S.used && S.L.hint && S.t < 60 * 30) { rect(0, 0, W, 11, C.dgray); txt(S.L.hint, W / 2, 2, C.yellow, F_TX, 'center'); }
+    if (S.paused) { box(W / 2 - 26, 60, 52, 14, C.dgray, C.white); txt('PAUZE', W / 2, 64, C.white, F_UI, 'center'); }
+  }
+}
+
+function skillIcon(k, x, y, dim) {
+  if (k === 'stop') blit(POSES.stop, x - 7, y, false, C.pink, 2);
+  else if (k === 'para') blit(UMB_BIG, x - 9, y + 2, false, C.pink, 2);
+  else if (k === 'voet') { blit(POSES.boost, x - 9, y, false, C.pink, 2); rect(x + 4, y + 2, 2, 7, C.green); rect(x + 2, y + 4, 6, 1, C.green); rect(x + 3, y + 3, 4, 1, C.green); }
+  else if (k === 'graaf') blit(POSES.dig0, x - 7, y, false, C.pink, 2);
+  else if (k === 'boor') { blit(POSES.bore0, x - 9, y, false, C.pink, 2); rect(x + 6, y + 14, 4, 6, C.dirt); }
+  else if (k === 'klim') { rect(x + 4, y, 4, 22, C.gray); blit(POSES.climb0, x - 10, y, false, C.pink, 2); }
+  else if (k === 'trap') { blit(POSES.build, x - 9, y, false, C.pink, 2); rect(x + 5, y + 16, 5, 2, C.brick); rect(x + 7, y + 12, 3, 2, C.brick); }
+  else if (k === 'duw') { blit(POSES.push0, x - 10, y, false, C.pink, 2); blit(CRATE, x + 3, y + 14, false); }
+  if (dim) dither(x - 11, y, 22, 22, C.hud);
+}
+
+function iconBtn(x, y, w, h, draw, fn, on) {
+  box(x, y, w, h, on ? C.line : C.dgray, on ? C.yellow : C.line);
+  draw(x + (w >> 1), y + (h >> 1));
+  btns.push({ x, y, w, h, fn });
+}
+function drawSpeaker(cx, cy, col = C.white) {
+  rect(cx - 4, cy - 1, 2, 3, col); rect(cx - 2, cy - 2, 1, 5, col); rect(cx - 1, cy - 3, 1, 7, col);
+  if (muted) { for (let i = 0; i < 4; i++) { rect(cx + 1 + i, cy - 2 + i, 1, 1, C.pink); rect(cx + 4 - i, cy - 2 + i, 1, 1, C.pink); } }
+  else { rect(cx + 1, cy - 1, 1, 3, col); rect(cx + 3, cy - 3, 1, 7, col); rect(cx + 2, cy - 3, 1, 1, col); rect(cx + 2, cy + 3, 1, 1, col); }
+}
+
+function drawHud() {
+  rect(0, WH, W, H - WH, C.hud); rect(0, WH, W, 1, C.line);
+  SK.forEach((k, i) => {
+    const x = 1 + i * 24, y = WH + 2, w = 23, h = 33;
+    const locked = S.i < INTRO[k], n = S.skills[k], armed = S.armed === k && !locked;
+    const isNew = !locked && S.i === INTRO[k] && !S.used;
+    const border = armed ? C.yellow : isNew && (S.t >> 4) & 1 ? C.green : C.line;
+    box(x, y, w, h, armed ? C.line : C.dgray, border);
+    if (locked) {
+      rect(x + 8, y + 12, 8, 7, C.line); rect(x + 9, y + 8, 1, 4, C.line); rect(x + 14, y + 8, 1, 4, C.line); rect(x + 10, y + 7, 4, 1, C.line);
+      rect(x + 11, y + 14, 2, 3, C.dgray);
+    } else {
+      ctx.save(); ctx.beginPath(); ctx.rect(x + 1, y + 1, w - 2, h - 2); ctx.clip();
+      skillIcon(k, x + 12, y + 1, n <= 0);
+      ctx.restore();
+      txt(n > 0 ? String(n) : '-', x + 12, y + 24, n > 0 ? C.white : C.gray, F_UI, 'center');
+      txt(String(i + 1), x + 2, y + 1, C.gray, F_TX);
+    }
+    btns.push({ x, y, w, h, fn: () => pressSkill(k) });
+  });
+  const bx = 195, by = WH + 2, bw = 19, bh = 16;
+  iconBtn(bx, by, bw, bh, (cx, cy) => { rect(cx - 3, cy - 3, 2, 7, C.white); rect(cx + 1, cy - 3, 2, 7, C.white); }, () => { S.paused = !S.paused; sfx('click'); }, S.paused);
+  iconBtn(bx + 20, by, bw, bh, (cx, cy) => { for (let i = 0; i < 4; i++) { rect(cx - 5 + i, cy - 3 + i, 1, 7 - i * 2, C.white); rect(cx + i, cy - 3 + i, 1, 7 - i * 2, C.white); } }, () => { S.fast = !S.fast; sfx('click'); }, S.fast);
+  iconBtn(bx + 40, by, bw, bh, (cx, cy) => drawSpeaker(cx, cy), () => setMuted(!muted), false);
+  iconBtn(bx, by + 17, bw, bh, (cx, cy) => { // opnieuw
+    rect(cx - 3, cy - 3, 6, 1, C.white); rect(cx - 4, cy - 2, 1, 5, C.white); rect(cx - 3, cy + 3, 6, 1, C.white); rect(cx + 3, cy + 1, 1, 2, C.white);
+    rect(cx + 2, cy - 4, 1, 3, C.white); rect(cx + 3, cy - 3, 1, 1, C.white);
+  }, () => { startLevel(S.i); sfx('click'); }, false);
+  iconBtn(bx + 20, by + 17, bw, bh, (cx, cy) => { // vlag = klaar
+    rect(cx - 3, cy - 4, 1, 9, C.white); rect(cx - 2, cy - 4, 5, 3, C.green); rect(cx + 3, cy - 3, 1, 1, C.green);
+  }, () => finishLevel(), false);
+  iconBtn(bx + 40, by + 17, bw, bh, (cx, cy) => { // menu
+    rect(cx - 4, cy - 3, 8, 1, C.white); rect(cx - 4, cy, 8, 1, C.white); rect(cx - 4, cy + 3, 8, 1, C.white);
+  }, () => { toTitle(); sfx('click'); }, false);
+  const sx = 257, ok = S.saved >= S.needN;
+  txt(lvLabel(S.i), sx, WH + 3, C.yellow, F_TX);
+  txt('GERED ' + S.saved + '/' + S.needN, sx, WH + 10, ok ? C.green : C.white, F_TX);
+  txt('NODIG ' + S.L.need + '%', sx, WH + 17, C.lgray, F_TX);
+  txt('KIST ' + (S.L.count - S.released), sx, WH + 24, C.gray, F_TX);
+  if (S.timeLeft) {
+    const s = Math.ceil(S.timeLeft / 60);
+    txt('TIJD ' + Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'), sx, WH + 31, s <= 10 ? C.pink : C.mint, F_TX);
+  }
+}
+
+function wrap(lines, maxW) {
+  ctx.font = F_TX; const out = [];
+  for (const line of lines) {
+    let cur = '';
+    for (const w of line.split(' ')) {
+      const t = cur ? cur + ' ' + w : w;
+      if (ctx.measureText(t).width > maxW && cur) { out.push(cur); cur = w; } else cur = t;
+    }
+    out.push(cur);
+  }
+  return out;
+}
+
+function textBtn(label, x, y, w, col, fn) {
+  box(x, y, w, 14, C.dgray, col); txt(label, x + w / 2, y + 4, col, F_UI, 'center');
+  btns.push({ x, y, w, h: 14, fn });
+}
+
+function drawIntro() {
+  drawWorld(); drawHud();
+  btns = [];
+  dither(0, 0, W, H, C.black);
+  const L = S.L, x = 30, y = 22, w = 260, h = 130;
+  box(x, y, w, h, C.dgray, C.white);
+  txt(lvLabel(S.i), x + 8, y + 8, C.gray, F_UI);
+  txt(L.name.toUpperCase(), x + 8, y + 18, C.yellow, F_8);
+  const nk = SK.find((k) => INTRO[k] === S.i);
+  let ty = y + 34;
+  if (nk) {
+    box(x + w - 42, y + 8, 34, 34, C.hud, C.green); skillIcon(nk, x + w - 25, y + 12, false);
+    txt('NIEUW', x + w - 25, y + 44, C.green, F_TX, 'center');
+  }
+  if (L.text) for (const line of wrap(L.text, nk ? w - 60 : w - 16)) { txt(line, x + 8, ty, C.white, F_TX); ty += 9; }
+  else {
+    // echte levels: geen uitleg, alleen wat je bij je hebt
+    txt('Je opdrachten:', x + 8, ty, C.lgray, F_TX); ty += 10;
+    let ix = x + 8;
+    for (const k of SK) {
+      if (!S.skills[k]) continue;
+      box(ix, ty, 26, 34, C.hud, C.line);
+      ctx.save(); ctx.beginPath(); ctx.rect(ix + 1, ty + 1, 24, 32); ctx.clip(); skillIcon(k, ix + 13, ty + 1, false); ctx.restore();
+      txt(String(S.skills[k]), ix + 13, ty + 25, C.white, F_UI, 'center');
+      ix += 29;
+    }
+    ty += 38;
+    if (L.time) { txt('Tijdslimiet: ' + L.time + ' seconden', x + 8, ty, C.mint, F_TX); ty += 9; }
+  }
+  ty = Math.max(ty + 4, y + 86);
+  txt('Doel: ' + S.needN + ' van de ' + L.count + ' marionetten redden (' + L.need + '%)', x + 8, ty, C.lgray, F_TX);
+  textBtn('START', x + w - 70, y + h - 20, 62, C.green, () => startLevel(S.i));
+  textBtn('MENU', x + 8, y + h - 20, 50, C.gray, () => toTitle());
+}
+
+function drawResult() {
+  drawWorld(); drawHud();
+  btns = [];
+  dither(0, 0, W, H, C.black);
+  const r = result, x = 50, y = 34, w = 220, h = 104;
+  box(x, y, w, h, C.dgray, r.win ? C.green : C.pink);
+  txt(r.win ? 'GELUKT!' : 'NET NIET...', W / 2, y + 10, r.win ? C.green : C.pink, F_8, 'center');
+  txt('Gered: ' + S.saved + ' van ' + S.L.count + ' (' + r.pct + '%)', W / 2, y + 28, C.white, F_TX, 'center');
+  txt('Nodig: ' + S.needN + ' (' + S.L.need + '%)', W / 2, y + 38, C.lgray, F_TX, 'center');
+  if (r.win) {
+    txt('Punten: ' + r.score + (r.newBest ? '  nieuw record!' : ''), W / 2, y + 50, C.yellow, F_TX, 'center');
+    if (r.last) txt('Alle levels gehaald. Knap gedaan!', W / 2, y + 60, C.mint, F_TX, 'center');
+    else if (S.i === INTRO_COUNT - 1) txt('De intro zit erop. Nu het echte werk!', W / 2, y + 60, C.mint, F_TX, 'center');
+  } else txt(S.timeLeft === 0 && S.L.time ? 'De tijd is op! Tip: P = pauze.' : 'Probeer het nog eens. Tip: P = pauze.', W / 2, y + 50, C.lgray, F_TX, 'center');
+  textBtn('MENU', x + 8, y + h - 22, 50, C.gray, () => toTitle());
+  textBtn('OPNIEUW', x + 64, y + h - 22, 70, C.white, () => openLevel(S.i));
+  if (r.win && !r.last) textBtn('VERDER', x + w - 78, y + h - 22, 70, C.green, () => openLevel(S.i + 1));
+}
+
+function lockIcon(x, y) {
+  rect(x, y + 4, 7, 6, C.line); rect(x + 1, y + 1, 1, 3, C.line); rect(x + 5, y + 1, 1, 3, C.line); rect(x + 2, y, 3, 1, C.line);
+}
+function drawTitle() {
+  btns = [];
+  ctx.drawImage(bg, 0, 0); rect(0, WH, W, H - WH, C.dirt2); rect(0, WH, W, 2, C.green);
+  // titel aan touwtjes
+  const title = 'MARIONETTEN', tw = 16 * title.length, tx = (W - tw) / 2;
+  for (let i = 0; i < title.length; i++) {
+    const bob = Math.round(Math.sin(titleT / 20 + i * 0.7) * 2);
+    rect(tx + i * 16 + 7, 0, 1, 8 + bob, C.line);
+    txt(title[i], tx + i * 16, 10 + bob, i % 2 ? C.yellow : C.white, F_BIG);
+  }
+  txt('Breng ze veilig naar de poppenkast!', W / 2, 30, C.lgray, F_TX, 'center');
+  // intro: 13 kleine knopjes
+  txt('INTRO', 17, 42, C.gray, F_TX);
+  for (let i = 0; i < INTRO_COUNT; i++) {
+    const x = 17 + i * 22, y = 50, w = 20, h = 16;
+    const open = i <= unlocked, sel = i === menuSel;
+    box(x, y, w, h, open ? (sel ? C.line : C.dgray) : C.hud, sel ? C.yellow : best[i] ? C.green : open ? C.line : C.dgray);
+    if (open) { txt(String(i + 1), x + w / 2, y + 4, sel ? C.yellow : C.white, F_TX, 'center'); btns.push({ x, y, w, h, fn: () => openLevel(i) }); }
+    else lockIcon(x + 7, y + 3);
+  }
+  // de echte levels
+  txt('LEVELS', 11, 72, C.gray, F_TX);
+  for (let j = 0; j < LEVELS.length - INTRO_COUNT; j++) {
+    const i = INTRO_COUNT + j, x = 11 + j * 30, y = 80, w = 28, h = 24;
+    const open = i <= unlocked, sel = i === menuSel;
+    box(x, y, w, h, open ? (sel ? C.line : C.dgray) : C.hud, sel ? C.yellow : open ? C.line : C.dgray);
+    if (open) {
+      txt(String(j + 1), x + w / 2, y + 4, sel ? C.yellow : C.white, F_8, 'center');
+      txt(best[i] ? String(best[i]) : 'nieuw', x + w / 2, y + 14, best[i] ? C.green : C.gray, F_TX, 'center');
+      btns.push({ x, y, w, h, fn: () => openLevel(i) });
+    } else lockIcon(x + 11, y + 7);
+  }
+  txt(lvLabel(menuSel) + ': ' + LEVELS[menuSel].name, W / 2, 109, C.yellow, F_UI, 'center');
+  if (unlocked < INTRO_COUNT) textBtn('INTRO OVERSLAAN', W / 2 - 50, 120, 100, C.mint, skipIntro);
+  if (totalScore()) txt('Totaal ' + totalScore() + ' punten', 4, 2, C.gray, F_TX);
+  box(W - 22, 2, 20, 16, C.dgray, C.line); drawSpeaker(W - 12, 10); btns.push({ x: W - 22, y: 2, w: 20, h: 16, fn: () => setMuted(!muted) });
+  for (const p of paraders) {
+    blit((p.s >> 2) & 1 ? POSES.walk1 : POSES.walk0, p.x - 3, WH - 11, p.dir < 0, p.hat);
+    rect(p.x - 2, WH - 14, 5, 1, C.wood);
+  }
+  const portrait = innerHeight > innerWidth * 1.1;
+  txt(portrait ? 'Tip: draai je scherm een kwartslag' : 'Tik op een level, of pijltjes + Enter', W / 2, WH + 8, C.yellow, F_TX, 'center');
+  txt('M = geluid aan/uit', W / 2, WH + 20, C.lgray, F_TX, 'center');
+}
+
+// ---------- loop ----------
+let acc = 0;
+function update(dt) {
+  if (mode === 'title') {
+    titleT++;
+    if (titleT % 3 === 0) for (const p of paraders) { p.x += p.dir; p.s++; if (p.x < 4 || p.x > W - 4) p.dir = -p.dir; }
+    return;
+  }
+  if (mode !== 'play') return;
+  if (S.LW > W) { // scrollen met toetsen of de muis aan de rand
+    let v = 0;
+    if (keys.has('ArrowLeft') || keys.has('a') || keys.has('A')) v -= 4;
+    if (keys.has('ArrowRight') || keys.has('d') || keys.has('D')) v += 4;
+    if (!v && pointerMouse && hover && !down && hover.y > 0 && hover.y < WH) { if (hover.x < 8) v = -3; else if (hover.x > W - 8) v = 3; }
+    if (v) S.cam = clampCam(S.cam + v);
+  }
+  if (S.paused) return;
+  acc += dt;
+  const step = 1 / 60;
+  let n = 0;
+  while (acc >= step && n < 8) { for (let k = 0; k < (S.fast ? 3 : 1) && mode === 'play'; k++) tickGame(); acc -= step; n++; }
+  if (acc > step) acc = 0;
+}
+function draw() {
+  ctx.imageSmoothingEnabled = false;
+  if (mode === 'title') drawTitle();
+  else if (mode === 'intro') drawIntro();
+  else if (mode === 'result') drawResult();
+  else if (mode === 'play') { btns = []; drawWorld(); drawHud(); }
+}
+
+for (let i = 0; i < 6; i++) paraders.push({ x: 20 + i * 50, dir: i & 1 ? -1 : 1, s: i * 3, hat: HATS[i % HATS.length] });
+
+PF.fit(cv, { mode: 'integer' });
+if (window.__MARIONETTEN_TEST) { // haakje voor automatische tests; doet niets in het gewone spel
+  window.__MARIONETTEN_TEST({ LEVELS, INTRO_COUNT, loadLevel, tickGame, assign, topple, draw, openLevel,
+    get S() { return S; }, get result() { return result; }, setMode: (m) => { mode = m; } });
+} else {
+  PF.fonts(['Press Start 2P', 'Silkscreen', 'Tiny5']).then(() => { mode = 'title'; PF.loop(update, { draw }); });
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,31 @@
+{
+    "title": "Marionetten",
+    "code": "MRNTN",
+    "categories": [
+        "Puzzel",
+        "Rustig"
+    ],
+    "published": "2026-12-02",
+    "version": "0.2.0",
+    "description": "Marionetten lopen altijd rechtdoor, zelfs een sloot in! Geef ze slimme opdrachten en breng genoeg van ze veilig naar de poppenkast.",
+    "author": "NAT",
+    "age": "ALL",
+    "thumbnail": "thumb.png",
+    "social": "social.png",
+    "file": "game.html",
+    "score": {
+        "order": "desc",
+        "label": "punten"
+    },
+    "license": {
+        "code": "GPL-3.0-or-later",
+        "art": "CC-BY-SA-4.0"
+    },
+    "changelog": [
+        {
+            "version": "0.2.0",
+            "date": "2026-12-02",
+            "notes": "Klimmen, trap bouwen en duwen erbij, plus stenen, ijs, molens, vogels en tijdslimiet. 13 intro-levels (over te slaan) en 10 echte puzzels, ook grote levels om door te scrollen."
+        }
+    ]
+}

@@ -1,0 +1,31 @@
+{
+    "title": "Dammen",
+    "code": "DAMME",
+    "categories": [
+        "2 spelers",
+        "Strategie"
+    ],
+    "published": "2026-12-02",
+    "version": "1.0.0",
+    "description": "Dammen op een echt bord van 10 bij 10. Speel tegen de computer (makkelijk, gemiddeld of moeilijk) of tegen een vriend. Versla de computer op Moeilijk zo snel mogelijk!",
+    "author": "NAT",
+    "age": "ALL",
+    "thumbnail": "thumb.png",
+    "social": "social.png",
+    "file": "game.html",
+    "score": {
+        "order": "asc",
+        "label": "seconden"
+    },
+    "license": {
+        "code": "GPL-3.0-or-later",
+        "art": "CC-BY-SA-4.0"
+    },
+    "changelog": [
+        {
+            "version": "1.0.0",
+            "date": "2026-12-03",
+            "notes": "Eerste versie. Alleen winnen op Moeilijk telt voor de topscorelijst: je eigen denktijd in seconden, hoe minder hoe beter."
+        }
+    ]
+}
